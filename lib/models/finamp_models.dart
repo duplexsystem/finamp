@@ -29,7 +29,9 @@ import 'package:window_manager/window_manager.dart';
 
 import '../builders/annotations.dart';
 import '../components/MusicScreen/sort_and_filter_row.dart';
+import '../services/app_visibility.dart';
 import '../services/finamp_settings_helper.dart';
+import '../services/rustyamp/rustyamp_just_audio.dart';
 import 'jellyfin_models.dart';
 import 'migration_adapters.dart';
 import 'music_models.dart';
@@ -334,6 +336,28 @@ class DefaultSettings {
   static const minimizeToTray = false;
   static const startMinimizedToTray = false;
   static const followRedirects = false;
+  static const useRustyAmp = false;
+  static const rustyAmpSweetFades = true;
+  static const rustyAmpMobileDataBudgetMegabytes = 0;
+  static const rustyAmpCacheMegabytes = 0;
+  static const rustyAmpEqualizerEnabled = false;
+  static const rustyAmpEqualizerGains = <double>[0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  static const rustyAmpEqualizerPreamp = 0.0;
+  static const rustyAmpHeadroom = 0.0;
+  static const rustyAmpLimiter = true;
+  static const rustyAmpRateMatching = "off";
+  static const rustyAmpOutputDevice = "";
+  static const rustyAmpOutputPeriodMilliseconds = 0;
+  static const rustyAmpEqualizerPerOutput = false;
+  static const rustyAmpEqualizerByOutput = <String, String>{};
+  static const rustyAmpSoftPause = true;
+  static const rustyAmpSleepFadeSeconds = 10;
+  static const rustyAmpSmartSpeed = false;
+  static const rustyAmpVoiceBoost = false;
+  static const rustyAmpEqualizerParametric = false;
+  static const rustyAmpEqualizerBands = "[]";
+  static const rustyAmpSparkle = false;
+  static const rustyAmpSparkleAmounts = <int>[51, 17, 26, 68, 0];
   // iOS/macos player can start to struggle at 2000 tracks.  Android can run out of memory with 10,000-20,000 tracks.
   // Linux/Windows use mpv shim which handles all queueing in dart, so they shouldn't have any limitations.
   static final playerQueueLimit = Platform.isIOS || Platform.isMacOS
@@ -492,6 +516,28 @@ class FinampSettings {
     this.minimizeToTray = DefaultSettings.minimizeToTray,
     this.startMinimizedToTray = DefaultSettings.startMinimizedToTray,
     this.followRedirects = DefaultSettings.followRedirects,
+    this.useRustyAmp = DefaultSettings.useRustyAmp,
+    this.rustyAmpSweetFades = DefaultSettings.rustyAmpSweetFades,
+    this.rustyAmpMobileDataBudgetMegabytes = DefaultSettings.rustyAmpMobileDataBudgetMegabytes,
+    this.rustyAmpCacheMegabytes = DefaultSettings.rustyAmpCacheMegabytes,
+    this.rustyAmpEqualizerEnabled = DefaultSettings.rustyAmpEqualizerEnabled,
+    this.rustyAmpEqualizerGains = DefaultSettings.rustyAmpEqualizerGains,
+    this.rustyAmpEqualizerPreamp = DefaultSettings.rustyAmpEqualizerPreamp,
+    this.rustyAmpHeadroom = DefaultSettings.rustyAmpHeadroom,
+    this.rustyAmpLimiter = DefaultSettings.rustyAmpLimiter,
+    this.rustyAmpRateMatching = DefaultSettings.rustyAmpRateMatching,
+    this.rustyAmpOutputDevice = DefaultSettings.rustyAmpOutputDevice,
+    this.rustyAmpOutputPeriodMilliseconds = DefaultSettings.rustyAmpOutputPeriodMilliseconds,
+    this.rustyAmpEqualizerPerOutput = DefaultSettings.rustyAmpEqualizerPerOutput,
+    this.rustyAmpEqualizerByOutput = DefaultSettings.rustyAmpEqualizerByOutput,
+    this.rustyAmpSoftPause = DefaultSettings.rustyAmpSoftPause,
+    this.rustyAmpSleepFadeSeconds = DefaultSettings.rustyAmpSleepFadeSeconds,
+    this.rustyAmpSmartSpeed = DefaultSettings.rustyAmpSmartSpeed,
+    this.rustyAmpVoiceBoost = DefaultSettings.rustyAmpVoiceBoost,
+    this.rustyAmpEqualizerParametric = DefaultSettings.rustyAmpEqualizerParametric,
+    this.rustyAmpEqualizerBands = DefaultSettings.rustyAmpEqualizerBands,
+    this.rustyAmpSparkle = DefaultSettings.rustyAmpSparkle,
+    this.rustyAmpSparkleAmounts = DefaultSettings.rustyAmpSparkleAmounts,
   });
 
   @HiveField(0, defaultValue: DefaultSettings.isOffline)
@@ -1018,6 +1064,101 @@ class FinampSettings {
   /// The maximum size we want a queue to reach.  We will not hard-enforce this, but individual items will be trimmed
   /// when adding to queue and we will cancel auto-restore for queues over this size.
   int? playerQueueLimit;
+
+  /// Whether to play through the RustyAmp audio engine where it is available. Read when the audio service starts.
+  @HiveField(167, defaultValue: DefaultSettings.useRustyAmp)
+  bool useRustyAmp;
+
+  /// Whether the RustyAmp engine fades one track into the next, fitting each fade to the two tracks.
+  @HiveField(168, defaultValue: DefaultSettings.rustyAmpSweetFades)
+  bool rustyAmpSweetFades;
+
+  /// How much the RustyAmp engine may fetch over mobile data in a calendar month before it holds itself to a low
+  /// bitrate there, in megabytes. 0 for no limit.
+  @HiveField(169, defaultValue: DefaultSettings.rustyAmpMobileDataBudgetMegabytes)
+  int rustyAmpMobileDataBudgetMegabytes;
+
+  /// Whether the RustyAmp engine's equalizer acts.
+  @HiveField(170, defaultValue: DefaultSettings.rustyAmpEqualizerEnabled)
+  bool rustyAmpEqualizerEnabled;
+
+  /// The gains of the equalizer's ten bands (31 Hz to 16 kHz, an octave apart), in dB.
+  @HiveField(171, defaultValue: DefaultSettings.rustyAmpEqualizerGains)
+  List<double> rustyAmpEqualizerGains;
+
+  /// The gain applied ahead of the equalizer while it acts, in dB.
+  @HiveField(172, defaultValue: DefaultSettings.rustyAmpEqualizerPreamp)
+  double rustyAmpEqualizerPreamp;
+
+  /// How far the RustyAmp engine turns everything down while volume normalization is off, in dB (0 or less).
+  @HiveField(173, defaultValue: DefaultSettings.rustyAmpHeadroom)
+  double rustyAmpHeadroom;
+
+  /// Whether the RustyAmp engine holds down what would go past full scale.
+  @HiveField(174, defaultValue: DefaultSettings.rustyAmpLimiter)
+  bool rustyAmpLimiter;
+
+  /// Whether the RustyAmp engine asks the output to run at the sample rate of what plays, so that nothing converts
+  /// it: "off", "start" (where playback begins) or "track" (as well wherever one track follows another without a
+  /// fade between them).
+  @HiveField(175, defaultValue: DefaultSettings.rustyAmpRateMatching)
+  String rustyAmpRateMatching;
+
+  /// The output the RustyAmp engine plays through, as the engine names it. Empty to follow the system's choice.
+  @HiveField(176, defaultValue: DefaultSettings.rustyAmpOutputDevice)
+  String rustyAmpOutputDevice;
+
+  /// How much audio the output takes from the RustyAmp engine at a time, in milliseconds. More saves power; less
+  /// makes a change of volume heard sooner. 0 for what the system gives.
+  @HiveField(177, defaultValue: DefaultSettings.rustyAmpOutputPeriodMilliseconds)
+  int rustyAmpOutputPeriodMilliseconds;
+
+  /// Whether the equalizer keeps its settings apart for each output (the speakers, each pair of headphones).
+  @HiveField(178, defaultValue: DefaultSettings.rustyAmpEqualizerPerOutput)
+  bool rustyAmpEqualizerPerOutput;
+
+  /// The equalizer's settings for each output that has been played through, by the output's name: each a JSON
+  /// object with "enabled", "preamp", "gains" and the output's "label".
+  @HiveField(179, defaultValue: DefaultSettings.rustyAmpEqualizerByOutput)
+  @SettingsHelperMap("output", keyGetter: true)
+  Map<String, String> rustyAmpEqualizerByOutput;
+
+  /// Whether the RustyAmp engine fades briefly when pausing and playing on, where no longer fade is set.
+  @HiveField(180, defaultValue: DefaultSettings.rustyAmpSoftPause)
+  bool rustyAmpSoftPause;
+
+  /// Over how many seconds the RustyAmp engine fades out when the sleep timer ends. 0 to pause as usual.
+  @HiveField(181, defaultValue: DefaultSettings.rustyAmpSleepFadeSeconds)
+  int rustyAmpSleepFadeSeconds;
+
+  /// Whether the RustyAmp engine cuts pauses short in spoken tracks.
+  @HiveField(182, defaultValue: DefaultSettings.rustyAmpSmartSpeed)
+  bool rustyAmpSmartSpeed;
+
+  /// Whether the RustyAmp engine lifts quiet voices in spoken tracks.
+  @HiveField(183, defaultValue: DefaultSettings.rustyAmpVoiceBoost)
+  bool rustyAmpVoiceBoost;
+
+  /// Whether the equalizer uses [rustyAmpEqualizerBands] instead of its ten fixed bands.
+  @HiveField(184, defaultValue: DefaultSettings.rustyAmpEqualizerParametric)
+  bool rustyAmpEqualizerParametric;
+
+  /// The bands of the parametric equalizer, as a JSON list: see `EqualizerBand`.
+  @HiveField(185, defaultValue: DefaultSettings.rustyAmpEqualizerBands)
+  String rustyAmpEqualizerBands;
+
+  /// Whether the RustyAmp engine's Sonic Sparkle enhancer acts.
+  @HiveField(186, defaultValue: DefaultSettings.rustyAmpSparkle)
+  bool rustyAmpSparkle;
+
+  /// How much of each part of the enhancer: shimmer, room, stage, depth and energy, each 0 to 127.
+  @HiveField(187, defaultValue: DefaultSettings.rustyAmpSparkleAmounts)
+  List<int> rustyAmpSparkleAmounts;
+
+  /// How much of what it streamed the RustyAmp engine keeps on the device, in megabytes. What was played longest ago
+  /// goes first. 0 for what suits the device: a tenth of the room there is, up to 2 GB.
+  @HiveField(188, defaultValue: DefaultSettings.rustyAmpCacheMegabytes)
+  int rustyAmpCacheMegabytes;
 
   static Future<FinampSettings> create() async {
     final downloadLocation = await DownloadLocation.create(
@@ -2435,9 +2576,16 @@ class FinampQueueItem {
   @HiveField(3)
   QueueItemQueueType type;
 
+  /// Kept once it has been made out of [item], since it is asked for over and over.
   BaseItemDto get baseItem {
-    return BaseItemDto.fromJson(item.extras!["itemJson"] as Map<String, dynamic>);
+    final kept = _baseItem;
+    if (kept != null && identical(kept.$1, item)) return kept.$2;
+    final made = BaseItemDto.fromJson(item.extras!["itemJson"] as Map<String, dynamic>);
+    _baseItem = (item, made);
+    return made;
   }
+
+  (MediaItem, BaseItemDto)? _baseItem;
 
   BaseItemId get baseItemId => item.extras!["itemJson"]["Id"] as BaseItemId;
 }
@@ -3574,26 +3722,40 @@ class SleepTimer {
     );
 
     if (secondsLength > 0) {
-      _timer = Timer.periodic(const Duration(seconds: 1), (t) async {
-        final secondsLeft = remainingDuration.inSeconds;
-
-        remainingNotifier.value = secondsLeft + tracksLength;
-
-        if (secondsLeft <= 0) {
-          t.cancel();
-          _timer = null;
-          if (tracksLength > 0) {
-            sleepTimerLogger.info("Sleep timer duration finished, switching to track count ($tracksLength)");
-            _tracksRemaining = tracksLength;
-          } else {
-            sleepTimerLogger.info("Sleep timer duration finished");
-            await _callback!();
-          }
-        }
-      });
+      AppVisibility.instance.addListener(_countDown);
+      _schedule();
     } else {
       sleepTimerLogger.info("Sleep timer has no duration phase, starting directly with track count ($tracksLength)");
       _tracksRemaining = tracksLength;
+    }
+  }
+
+  /// Counts the seconds while they can be seen, and otherwise waits for the end in one go.
+  void _schedule() {
+    final wait = AppVisibility.instance.value ? const Duration(seconds: 1) : remainingDuration;
+    _timer = Timer(wait > Duration.zero ? wait : Duration.zero, _countDown);
+  }
+
+  void _countDown() {
+    if (_timer == null) return;
+    _timer!.cancel();
+    final secondsLeft = remainingDuration.inSeconds;
+
+    if (secondsLeft > 0) {
+      remainingNotifier.value = secondsLeft + tracksLength;
+      _schedule();
+      return;
+    }
+    _timer = null;
+    AppVisibility.instance.removeListener(_countDown);
+    if (tracksLength > 0) {
+      sleepTimerLogger.info("Sleep timer duration finished, switching to track count ($tracksLength)");
+      _tracksRemaining = tracksLength;
+    }
+    remainingNotifier.value = tracksLength;
+    if (tracksLength <= 0) {
+      sleepTimerLogger.info("Sleep timer duration finished");
+      _callback!();
     }
   }
 
@@ -3641,6 +3803,7 @@ class SleepTimer {
     _startTime = null;
     _timer?.cancel();
     _timer = null;
+    AppVisibility.instance.removeListener(_countDown);
     _tracksRemaining = null;
     remainingNotifier.value = 0;
     sleepTimerLogger.info(
@@ -3656,9 +3819,14 @@ class SleepTimer {
     if (_startTime == null) return Duration.zero;
     final diff = _startTime!.add(totalDuration).difference(DateTime.now());
     // we want to make sure playback ends when specified, so we need to be done fading by then
-    final remaining = diff - FinampSettingsHelper.finampSettings.audioFadeOutDuration;
+    final remaining = diff - fadeDuration;
     return diff.isNegative ? Duration.zero : remaining;
   }
+
+  /// How long the fade is that ends the timer.
+  static Duration get fadeDuration => RustyAmpJustAudio.isActive
+      ? Duration(seconds: FinampSettingsHelper.finampSettings.rustyAmpSleepFadeSeconds)
+      : FinampSettingsHelper.finampSettings.audioFadeOutDuration;
 
   int get remainingTracks => _tracksRemaining ?? 0;
 
@@ -3949,12 +4117,15 @@ class FinampStorableQueueInfo extends FinampStorableQueueInfoLegacy {
     FinampQueueInfo info,
     int? seek,
     FinampPlaybackOrder? order,
-    List<int> shuffleOrder,
-  ) {
+    List<int> shuffleOrder, {
+    int? creation,
+  }) {
     final List<QueueItemSource> sourceList = [];
     final List<int> sourceIndexes = [];
 
     int addSource(QueueItemSource source) {
+      // Neighbours mostly have the same one.
+      if (sourceIndexes.isNotEmpty && identical(sourceList[sourceIndexes.last], source)) return sourceIndexes.last;
       final index = sourceList.indexOf(source);
       if (index >= 0) return index;
       sourceList.add(source);
@@ -4004,11 +4175,40 @@ class FinampStorableQueueInfo extends FinampStorableQueueInfoLegacy {
       currentTrackSeek: seek,
       packedNextUp: packIds(info.nextUp.map<BaseItemId>((track) => track.baseItemId).toList()),
       packedQueue: packIds(info.queue.map<BaseItemId>((track) => track.baseItemId).toList()),
-      creation: DateTime.now().millisecondsSinceEpoch,
+      creation: creation ?? DateTime.now().millisecondsSinceEpoch,
       sourceList: sourceList,
       sourceIndex: queueSource,
       trackSourceIndexes: packedSources,
       packedShuffleOrder: order == FinampPlaybackOrder.shuffled ? packedOrder : null,
+    );
+  }
+
+  /// The same queue, played on to the track at [index] with [nextUpLength] tracks of Next Up left after it.
+  FinampStorableQueueInfo at({
+    required int index,
+    required int nextUpLength,
+    required int? seek,
+    required int creation,
+  }) {
+    final all =
+        (BytesBuilder(copy: false)
+              ..add(packedPreviousTracks)
+              ..add(packedCurrentTrack)
+              ..add(packedNextUp)
+              ..add(packedQueue))
+            .takeBytes();
+    Uint8List tracks(int from, int to) => Uint8List.sublistView(all, from * 16, to * 16);
+    return FinampStorableQueueInfo(
+      packedPreviousTracks: tracks(0, index),
+      packedCurrentTrack: tracks(index, index + 1),
+      currentTrackSeek: seek,
+      packedNextUp: tracks(index + 1, index + 1 + nextUpLength),
+      packedQueue: tracks(index + 1 + nextUpLength, trackCount),
+      creation: creation,
+      sourceList: sourceList,
+      sourceIndex: sourceIndex,
+      trackSourceIndexes: trackSourceIndexes,
+      packedShuffleOrder: packedShuffleOrder,
     );
   }
 
@@ -4109,7 +4309,7 @@ class FinampStorableQueueInfo extends FinampStorableQueueInfoLegacy {
 
   @override
   String toString() {
-    return "previous:${previousTracks.length} current:$currentTrack seek:$currentTrackSeek next:${nextUp.length} queue:${queue.length} order:${packedShuffleOrder == null ? "linear" : "shuffled"} sources $sourceList";
+    return "previous:${packedPreviousTracks.length ~/ 16} current:$currentTrack seek:$currentTrackSeek next:${packedNextUp.length ~/ 16} queue:${packedQueue.length ~/ 16} order:${packedShuffleOrder == null ? "linear" : "shuffled"} sources $sourceList";
   }
 }
 

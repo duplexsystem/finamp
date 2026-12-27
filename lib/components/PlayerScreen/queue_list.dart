@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:audio_service/audio_service.dart';
+import 'package:finamp/services/playback_position.dart';
 import 'package:finamp/components/AddToPlaylistScreen/add_to_playlist_button.dart';
 import 'package:finamp/components/AlbumScreen/track_list_tile.dart';
 import 'package:finamp/components/Buttons/finamp_extended_floating_action_button.dart';
@@ -31,6 +31,7 @@ import 'package:finamp/services/media_state_stream.dart';
 import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/process_artist.dart';
 import 'package:finamp/services/queue_service.dart';
+import 'package:finamp/services/rustyamp/rustyamp_just_audio.dart';
 import 'package:finamp/services/radio_service_helper.dart';
 import 'package:finamp/services/theme_provider.dart';
 import 'package:finamp/services/widget_bindings_observer_provider.dart';
@@ -467,6 +468,8 @@ class _PreviousTracksListState extends State<PreviousTracksList> with TickerProv
                   queueItem: item,
                   allowReorder: true,
                   onTap: (bool playable) async {
+                    // RustyAmp would pass it over.
+                    if (!playable && RustyAmpJustAudio.isActive) return;
                     FeedbackHelper.feedback(FeedbackType.selection);
                     await _queueService.skipByOffset(indexOffset);
                     scrollToKey(key: widget.previousTracksHeaderKey, duration: const Duration(milliseconds: 500));
@@ -556,6 +559,8 @@ class _NextUpTracksListState extends State<NextUpTracksList> {
                       unawaited(_queueService.removeAtOffset(indexOffset));
                     },
                     onTap: (bool playable) async {
+                      // RustyAmp would pass it over.
+                      if (!playable && RustyAmpJustAudio.isActive) return;
                       FeedbackHelper.feedback(FeedbackType.selection);
                       await _queueService.skipByOffset(indexOffset);
                       scrollToKey(key: widget.previousTracksHeaderKey, duration: const Duration(milliseconds: 500));
@@ -646,6 +651,8 @@ class _QueueTracksListState extends ConsumerState<QueueTracksList> {
                     unawaited(_queueService.removeAtOffset(indexOffset));
                   },
                   onTap: (bool playable) async {
+                    // RustyAmp would pass it over.
+                    if (!playable && RustyAmpJustAudio.isActive) return;
                     FeedbackHelper.feedback(FeedbackType.selection);
                     await _queueService.skipByOffset(indexOffset);
                     scrollToKey(key: widget.previousTracksHeaderKey, duration: const Duration(milliseconds: 500));
@@ -792,7 +799,7 @@ class _CurrentTrackState extends ConsumerState<CurrentTrack> {
                         children: [
                           Positioned.fill(
                             child: StreamBuilder<Duration>(
-                              stream: AudioService.position,
+                              stream: playbackPositionStream(),
                               initialData: _audioHandler.playbackState.value.position,
                               builder: (context, snapshot) {
                                 if (snapshot.hasData) {
@@ -864,7 +871,7 @@ class _CurrentTrackState extends ConsumerState<CurrentTrack> {
                                           Row(
                                             children: [
                                               StreamBuilder<Duration>(
-                                                stream: AudioService.position,
+                                                stream: playbackPositionStream(),
                                                 initialData: _audioHandler.playbackState.value.position,
                                                 builder: (context, snapshot) {
                                                   final TextStyle style = TextStyle(

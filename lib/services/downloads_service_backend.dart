@@ -19,9 +19,14 @@ import 'package:uuid/uuid.dart';
 import '../models/finamp_models.dart';
 import '../models/jellyfin_models.dart';
 import '../screens/downloads_screen.dart';
+import 'app_visibility.dart';
 import 'finamp_settings_helper.dart';
 import 'finamp_user_helper.dart';
 import 'jellyfin_api_helper.dart';
+import 'music_player_background_task.dart';
+import 'rustyamp/rustyamp_downloads.dart';
+import 'rustyamp/rustyamp_link.dart';
+import 'server_line.dart';
 
 part 'downloads_service_backend.g.dart';
 
@@ -111,6 +116,9 @@ class IsarPersistentStorage implements PersistentStorage {
     });
   }
 }
+
+/// Whether the server answered that there is no such thing, as opposed to not answering.
+bool _isNotFound(Object error) => error is ChopperHttpException && error.response.statusCode == 404;
 
 class MissingServerItemException implements Exception {
   MissingServerItemException(this.item);
@@ -233,7 +241,82 @@ class IsarTaskQueue implements TaskQueue {
   final _jellyfinApiData = GetIt.instance<JellyfinApiHelper>();
   final _finampUserHelper = GetIt.instance<FinampUserHelper>();
 
-  IsarTaskQueue(this._downloadsService);
+  IsarTaskQueue(this._downloadsService) {
+    if (RustyAmpLink.main == null) return;
+    ServerLine.listen("downloaded", _withRustyAmp.downloaded);
+    ServerLine.listen("download_failed", _withRustyAmp.failed);
+    // Android stops the app soon after it is out of sight, unless it plays. background_downloader goes on even then.
+    if (Platform.isAndroid) AppVisibility.instance.addListener(_seenOrNot);
+  }
+
+  /// The part of [_activeDownloads] that RustyAmp fetches.
+  late final _withRustyAmp = RustyAmpDownloads((update) {
+    if (update.status.isFinalState) taskFinished(update.task);
+    _downloadsService.onDownloadUpdate(update);
+  });
+
+  StreamSubscription<void>? _playing;
+  Timer? _handingBack;
+
+  /// Whether the app will be there for a while.
+  bool get _appStays =>
+      !Platform.isAndroid ||
+      AppVisibility.instance.value ||
+      (GetIt.instance.isRegistered<MusicPlayerBackgroundTask>() && !GetIt.instance<MusicPlayerBackgroundTask>().paused);
+
+  void _seenOrNot() {
+    unawaited(_playing?.cancel());
+    _playing = null;
+    _handingBack?.cancel();
+    if (AppVisibility.instance.value) return;
+    if (GetIt.instance.isRegistered<MusicPlayerBackgroundTask>()) {
+      _playing = GetIt.instance<MusicPlayerBackgroundTask>().playbackState.listen((_) => _handBackSoon());
+    }
+    _handBackSoon();
+  }
+
+  /// Not at once: many only have a quick look at something else.
+  void _handBackSoon() {
+    if (_withRustyAmp.isEmpty || _appStays) return;
+    if (_handingBack?.isActive ?? false) return;
+    _handingBack = Timer(const Duration(seconds: 3), () async {
+      if (_appStays) return;
+      final tasks = _withRustyAmp.takeBack();
+      _enqueueLog.info("Handing ${tasks.length} downloads to background_downloader, as nothing keeps the app going.");
+      for (final task in tasks) {
+        if (!await FileDownloader().enqueue(task)) {
+          _enqueueLog.severe("Task ${task.displayName} failed to enqueue with background_downloader.");
+        }
+      }
+    });
+  }
+
+  /// Has RustyAmp fetch [item], if that is in use and can.
+  Future<bool> _startWithRustyAmp(DownloadItem item, DownloadTask task) async {
+    if (RustyAmpLink.main == null || !_appStays) return false;
+    final to = await task.filePath();
+    final link = ServerLine.ready;
+    if (link == null) return false;
+    // Not wanted any more, since it was begun with.
+    if (!_activeDownloads.contains(item.isarId)) return true;
+    final original =
+        item.type == DownloadItemType.track &&
+        (item.fileTranscodingProfile?.codec ?? FinampTranscodingCodec.original) == FinampTranscodingCodec.original;
+    final track = item.baseItem;
+    final started = _withRustyAmp.start(
+      link,
+      task,
+      to: to,
+      isFile: original,
+      // As `RustyAmpJustAudio` tells the player.
+      track: original && track != null ? (track.id.raw, track.etag ?? track.mediaSources?.firstOrNull?.etag) : null,
+      // As `background_downloader` is told in main.
+      leaveFree: 1 << 30,
+    );
+    // The app may have gone out of sight just now.
+    if (started) _handBackSoon();
+    return started;
+  }
 
   /// Set of tasks that are believed to be actively running
   final _activeDownloads = <int>{}; // by TaskId
@@ -363,6 +446,7 @@ class IsarTaskQueue implements TaskQueue {
                 filename: path_helper.basename(task.path!),
               );
               return Future.sync(() async {
+                if (await _startWithRustyAmp(task, downloadTask)) return;
                 //bool success = await FileDownloader().resume(downloadTask);
                 //if (!success) {
                 bool success = await FileDownloader().enqueue(downloadTask);
@@ -393,6 +477,7 @@ class IsarTaskQueue implements TaskQueue {
   /// Returns true if the internal queue state and downloader state match
   /// the state of the given item.  Download state should be reset if false.
   Future<bool> validateQueued(DownloadItem item) async {
+    if (_withRustyAmp.has(item.isarId.toString())) return true;
     if (item.state == DownloadItemState.downloading || _activeDownloads.contains(item.isarId)) {
       var activeTasks = await FileDownloader().allTasks(includeTasksWaitingToRetry: true);
       var activeItemIds = activeTasks.map((e) => int.parse(e.taskId)).toList();
@@ -416,6 +501,7 @@ class IsarTaskQueue implements TaskQueue {
     }
     if (_activeDownloads.contains(item.isarId)) {
       _activeDownloads.remove(item.isarId);
+      if (_withRustyAmp.has(item.isarId.toString())) return _withRustyAmp.cancel(item.isarId.toString());
       await FileDownloader().cancelTaskWithId(item.isarId.toString());
     }
   }
@@ -731,6 +817,7 @@ class DownloadsSyncService {
       _activeSyncs.clear();
       _metadataCache = {};
       _childCache = {};
+      _viewChildIds = {};
       _callbacksComplete = Completer();
       _missingItemExceptions = 0;
       unawaited(_advanceQueue());
@@ -1262,6 +1349,9 @@ class DownloadsSyncService {
   Map<BaseItemId, Future<DownloadStub?>> _metadataCache = {};
   Map<String, Future<List<String>>> _childCache = {};
 
+  // What is in each library, for the same time
+  Map<BaseItemId, Set<BaseItemId>> _viewChildIds = {};
+
   /// Get ordered child items for the given collection DownloadStub.  Tries local
   /// cache, then requests data from jellyfin.  Used within [_syncDownload].
   Future<List<DownloadStub>> _getCollectionChildren(DownloadStub parent) async {
@@ -1350,9 +1440,12 @@ class DownloadsSyncService {
       }
       return childStubs;
     } catch (e) {
-      if (e is Response && e.statusCode == 404) {
+      if (_isNotFound(e)) {
         _syncLogger.warning("Got 404 while fetching children of ${parent.name}.");
-        throw MissingServerItemException(parent);
+        final missing = MissingServerItemException(parent);
+        unawaited(_childCache.remove(item.id.raw));
+        itemFetch.completeError(missing);
+        throw missing;
       } else {
         // Retries should try connecting again instead of re-using error
         unawaited(_childCache.remove(item.id.raw));
@@ -1461,7 +1554,7 @@ class DownloadsSyncService {
       }
       return stubList;
     } catch (e) {
-      if (e is Response && e.statusCode == 404) {
+      if (_isNotFound(e)) {
         _syncLogger.warning("Got 404 while fetching children of ${parent.name}.");
         throw MissingServerItemException(parent);
       } else {
@@ -1477,9 +1570,12 @@ class DownloadsSyncService {
   Future<BaseItemId?> _getAlbumViewID(BaseItemId albumId) async {
     final userHelper = GetIt.instance<FinampUserHelper>();
     for (var view in (userHelper.currentUser?.views.values ?? <BaseItemDto>[])) {
-      var children = await _getCollectionChildren(DownloadStub.fromItem(type: DownloadItemType.collection, item: view));
-      // Iterable.nonNulls does not seem to work here, I don't know why.
-      var childIds = children.map<BaseItemId?>((e) => e.baseItem?.id).where((id) => id != null).toList();
+      final childIds = _viewChildIds[view.id] ??= {
+        for (final child in await _getCollectionChildren(
+          DownloadStub.fromItem(type: DownloadItemType.collection, item: view),
+        ))
+          if (child.baseItem case final item?) item.id,
+      };
       if (childIds.contains(albumId)) {
         return view.id;
       }
@@ -1639,7 +1735,7 @@ class DownloadsSyncService {
       } catch (e) {
         _syncLogger.warning("Failed to fetch lyrics for ${item.name}.");
         //!!! don't fail download if local metadata is outdated and server has no lyrics
-        if (e is Response && e.statusCode == 404) {
+        if (_isNotFound(e)) {
           _syncLogger.finer("No lyrics for ${item.name}");
         } else {
           _syncLogger.warning("Failed to fetch lyrics for ${item.name}.");

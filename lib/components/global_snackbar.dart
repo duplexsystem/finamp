@@ -56,6 +56,10 @@ class GlobalSnackbar {
 
   static Timer? _timer;
 
+  /// How many messages wait for there to be a screen to show them on.
+  @visibleForTesting
+  static int get waiting => _queue.length;
+
   // Tracks currently displayed network error keys for dedup while any matching snackbar is visible.
   static final Set<String> _activeErrorKeys = <String>{};
 
@@ -160,7 +164,11 @@ class GlobalSnackbar {
     bool suppressError = false;
     if (event is SocketException || event is ClientException) {
       suppressError =
-          event.toString().contains("Failed host lookup") || event.toString().contains("HTTP connection timed out");
+          event is RequestAbortedException ||
+          event.toString().contains("Failed host lookup") ||
+          event.toString().contains("HTTP connection timed out") ||
+          // As RustyAmp says it
+          event.toString().contains("could not reach the server");
     } else if (event is TimeoutException) {
       suppressError = true;
     } else if (event is Response && event.error is SocketException) {
@@ -177,6 +185,8 @@ class GlobalSnackbar {
     }
 
     _logger.warning("Displaying error: $event", event);
+    // What the server said is in there.
+    if (event is ChopperHttpException) event = event.response;
     String errorText;
     if (event is Response) {
       if (event.statusCode == 401) {

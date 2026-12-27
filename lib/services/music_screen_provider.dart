@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:finamp/services/screen_requests.dart';
 import 'package:collection/collection.dart';
 import 'package:finamp/extensions/list.dart';
 import 'package:finamp/models/music_models.dart';
@@ -102,7 +103,10 @@ class PagedContent extends _$PagedContent {
       final provider = loadHomeSectionItemsProvider(request: musicRequest, startIndex: offset, limit: _pageSizes[i]);
       providers.add(provider);
 
-      final page = ref.watch(provider).unwrapPrevious();
+      final watched = ref.watch(provider);
+      final page = watched.hasValue && _pagesPutRight.contains((musicRequest, offset, _pageSizes[i]))
+          ? AsyncData(watched.requireValue)
+          : watched.unwrapPrevious();
 
       if (page is AsyncData) {
         if (page.value != null) {
@@ -159,6 +163,7 @@ class PagedContent extends _$PagedContent {
 
   /// Refetches the loaded pages without changing how many are loaded.
   void reload() {
+    _forgetOffline();
     for (final provider in _dependencies) {
       ref.invalidate(provider);
     }
@@ -172,6 +177,7 @@ class PagedContent extends _$PagedContent {
     final oldProviders = _dependencies;
     _dependencies = [];
     listenSelf((_, _) {
+      _forgetOffline();
       for (var provider in oldProviders) {
         ref.invalidate(provider);
       }
@@ -195,7 +201,18 @@ class PagedContent extends _$PagedContent {
     });
   }
 
+  /// The offline list the pages are cut from, which is not one of [_dependencies].
+  void _forgetOffline() {
+    final musicRequest = switch (request) {
+      Genre<FinampPlayableDto> genre => genre.getMusicScreenRequest(),
+      MusicScreenPlayable<FinampPlayableDto> library => library,
+      _ => null,
+    };
+    if (musicRequest != null) ref.invalidate(offlineSectionItemsProvider(musicRequest));
+  }
+
   void retry() {
+    if (state.error != null) _forgetOffline();
     for (var provider in _dependencies) {
       if (ref.read(provider).hasError) {
         ref.invalidate(provider);
@@ -271,6 +288,10 @@ class PagedContent extends _$PagedContent {
   }
 }
 
+/// Pages whose remembered answer turned out not to hold: until the new one is there, which is at once, the old one stays
+/// on the screen.
+final Set<(MusicScreenPlayable, int, int)> _pagesPutRight = {};
+
 @riverpod
 Future<List<BaseItemDto>?> loadHomeSectionItems(
   Ref ref, {
@@ -281,11 +302,26 @@ Future<List<BaseItemDto>?> loadHomeSectionItems(
   // If the fully downloaded filter is active, just use the offline items.
   if (ref.watch(finampSettingsProvider.isOffline) ||
       request.sortConfig.filters.where((x) => x.type == ItemFilterType.isFullyDownloaded).isNotEmpty) {
-    return loadHomeSectionItemsOffline(ref: ref, request: request, startIndex: startIndex, limit: limit);
+    final items = await ref.watch(offlineSectionItemsProvider(request).future);
+    return items.skip(startIndex).take(limit).toList();
   }
 
-  final result = await _fetchMusicScreenPageOnline(ref, request: request, startIndex: startIndex, limit: limit);
-  return result.items;
+  final page = (request, startIndex, limit);
+  try {
+    final result = await _fetchMusicScreenPageOnline(
+      ref,
+      request: request,
+      startIndex: startIndex,
+      limit: limit,
+      onChanged: () {
+        _pagesPutRight.add(page);
+        ref.invalidateSelf();
+      },
+    );
+    return result.items;
+  } finally {
+    _pagesPutRight.remove(page);
+  }
 }
 
 /// Total item count for [request], ignoring pagination. CarPlay uses this to
@@ -295,8 +331,7 @@ Future<int> musicScreenItemCount(Ref ref, MusicScreenPlayable request) async {
   // Fully-downloaded-filtered requests serve offline items, so count those
   if (ref.watch(finampSettingsProvider.isOffline) ||
       request.sortConfig.filters.where((x) => x.type == ItemFilterType.isFullyDownloaded).isNotEmpty) {
-    final items = await _buildHomeSectionItemsOffline(ref: ref, request: request);
-    return items?.length ?? 0;
+    return (await ref.watch(offlineSectionItemsProvider(request).future)).length;
   }
 
   final result = await _fetchMusicScreenPageOnline(ref, request: request, startIndex: 0, limit: 1);
@@ -310,6 +345,7 @@ Future<QueryResult_BaseItemDto> _fetchMusicScreenPageOnline(
   required MusicScreenPlayable request,
   required int startIndex,
   required int limit,
+  void Function()? onChanged,
 }) async {
   final jellyfinApiHelper = GetIt.instance<JellyfinApiHelper>();
 
@@ -354,60 +390,53 @@ Future<QueryResult_BaseItemDto> _fetchMusicScreenPageOnline(
 
   final letterFilter = request.sortConfig.filters.firstWhereOrNull((x) => x.type == ItemFilterType.startsWithCharacter);
   final letter = letterFilter?.extraString;
-  return jellyfinApiHelper.getItemsWithTotalRecordCount(
-    libraryFilter: library?.id,
-    parentItem: request.tab == ContentType.playlists ? null : (artistFilter?.extraBaseItem ?? library),
-    includeItemTypes: [request.tab.itemType?.jellyfinName].join(","),
-    sortBy: request.sortConfig.sortBy.jellyfinName(request.tab),
-    sortOrder: request.sortConfig.sortOrder.toString(),
-    searchTerm: searchFilter?.extraString.trim(),
-    filters: request.sortConfig.filters
-        .map(
-          (filter) => switch (filter.type) {
-            ItemFilterType.isFavorite => "IsFavorite",
-            ItemFilterType.isFullyDownloaded => null, // only applicable for offline mode
-            ItemFilterType.startsWithCharacter => null, // handled via nameStartsWith/nameLessThan below
-            ItemFilterType.genreFilter => null,
-            ItemFilterType.artistFilter => null,
-            ItemFilterType.searchTerm => null,
-            ItemFilterType.isUnplayed => "IsUnplayed",
-          },
-        )
-        .nonNulls
-        .join(","),
-    startIndex: request.sortConfig.sortBy == SortBy.random ? 0 : startIndex,
-    limit: limit,
-    isFavorite: JellyfinApiHelper.getIsFavoriteFilter(request.tab, request.sortConfig.filters),
-    //(widget.tabContentType.itemType == BaseItemDtoType.genre &&
-    //    sortAndFilterConfig.filters.any((filter) => filter.type == ItemFilterType.isFavorite))
-    //     ? true
-    //    : null,
-    artistType: artistType,
-    genreFilter: genreFilter?.extraBaseItem.id,
-    // "#" follows jellyfin-web and maps to NameLessThan=A, so names sorting after "z" are missed.
-    nameStartsWith: letter == null || letter == "#" ? null : letter,
-    nameLessThan: letter == "#" ? "A" : null,
+  return ref.forScreen(
+    // A search is made anew with every letter, and a random order is another each time.
+    remember: searchFilter == null && request.sortConfig.sortBy != SortBy.random,
+    // Pages of a list are watched by it for as long as anybody waits for them; a count is read just once.
+    breakOff: onChanged != null,
+    onChanged: onChanged,
+    () => jellyfinApiHelper.getItemsWithTotalRecordCount(
+      libraryFilter: library?.id,
+      parentItem: request.tab == ContentType.playlists ? null : (artistFilter?.extraBaseItem ?? library),
+      includeItemTypes: [request.tab.itemType?.jellyfinName].join(","),
+      sortBy: request.sortConfig.sortBy.jellyfinName(request.tab),
+      sortOrder: request.sortConfig.sortOrder.toString(),
+      searchTerm: searchFilter?.extraString.trim(),
+      filters: request.sortConfig.filters
+          .map(
+            (filter) => switch (filter.type) {
+              ItemFilterType.isFavorite => "IsFavorite",
+              ItemFilterType.isFullyDownloaded => null, // only applicable for offline mode
+              ItemFilterType.startsWithCharacter => null, // handled via nameStartsWith/nameLessThan below
+              ItemFilterType.genreFilter => null,
+              ItemFilterType.artistFilter => null,
+              ItemFilterType.searchTerm => null,
+              ItemFilterType.isUnplayed => "IsUnplayed",
+            },
+          )
+          .nonNulls
+          .join(","),
+      startIndex: request.sortConfig.sortBy == SortBy.random ? 0 : startIndex,
+      limit: limit,
+      isFavorite: JellyfinApiHelper.getIsFavoriteFilter(request.tab, request.sortConfig.filters),
+      //(widget.tabContentType.itemType == BaseItemDtoType.genre &&
+      //    sortAndFilterConfig.filters.any((filter) => filter.type == ItemFilterType.isFavorite))
+      //     ? true
+      //    : null,
+      artistType: artistType,
+      genreFilter: genreFilter?.extraBaseItem.id,
+      // "#" follows jellyfin-web and maps to NameLessThan=A, so names sorting after "z" are missed.
+      nameStartsWith: letter == null || letter == "#" ? null : letter,
+      nameLessThan: letter == "#" ? "A" : null,
+    ),
   );
 }
 
-Future<List<BaseItemDto>?> loadHomeSectionItemsOffline({
-  required Ref ref,
-  required MusicScreenPlayable request,
-  int startIndex = 0,
-  int limit = 10,
-}) async {
-  final items = await _buildHomeSectionItemsOffline(ref: ref, request: request);
-  if (items == null) return null;
-  return items.skip(startIndex).take(limit).toList();
-}
-
-/// Builds the full (unpaginated) offline item list for [request], including
-/// in-memory letter filtering. Shared by [loadHomeSectionItemsOffline] and
-/// [musicScreenItemCount].
-Future<List<BaseItemDto>?> _buildHomeSectionItemsOffline({
-  required Ref ref,
-  required MusicScreenPlayable request,
-}) async {
+/// The full (unpaginated) offline item list for [request], including in-memory letter filtering. The pages of a list and
+/// its count all come from here, so that it is put together and sorted once, and a random order is the same on each page.
+@riverpod
+Future<List<BaseItemDto>> offlineSectionItems(Ref ref, MusicScreenPlayable request) async {
   final downloadsService = GetIt.instance<DownloadsService>();
 
   List<DownloadStub> offlineItems;
@@ -512,113 +541,66 @@ String letterBucketOf(BaseItemDto item) {
   return RegExp(r'[A-Z]').hasMatch(letter) ? letter : "#";
 }
 
+/// [itemsToSort] in the order asked for. The list itself is left as it is: it may be what a provider holds.
 List<BaseItemDto> sortItems(List<BaseItemDto> itemsToSort, SortBy? sortBy, SortOrder? sortOrder) {
-  if (sortBy == SortBy.random) {
-    itemsToSort.shuffle();
-  } else {
-    itemsToSort.sort((a, b) {
-      switch (sortBy ?? SortBy.sortName) {
-        case SortBy.sortName:
-          if (a.nameForSorting == null || b.nameForSorting == null) {
-            // Returning 0 is the same as both being the same
-            return 0;
-          } else {
-            return a.nameForSorting!.compareTo(b.nameForSorting!);
-          }
-        case SortBy.album:
-          if (a.album == null || b.album == null) {
-            return 0;
-          } else {
-            return a.album!.compareTo(b.album!);
-          }
-        case SortBy.albumArtist:
-          if (a.albumArtist == null || b.albumArtist == null) {
-            return 0;
-          } else {
-            return a.albumArtist!.compareTo(b.albumArtist!);
-          }
-        case SortBy.artist:
-          if (a.artists == null || b.artists == null) {
-            return 0;
-          } else {
-            return a.artists!.sortedBy((e) => e).join(", ").compareTo(b.artists!.sortedBy((e) => e).join(", "));
-          }
-        case SortBy.communityRating:
-          if (a.communityRating == null || b.communityRating == null) {
-            return 0;
-          } else {
-            return a.communityRating!.compareTo(b.communityRating!);
-          }
-        case SortBy.criticRating:
-          if (a.criticRating == null || b.criticRating == null) {
-            return 0;
-          } else {
-            return a.criticRating!.compareTo(b.criticRating!);
-          }
-        case SortBy.datePlayed:
-          final dateA = a.userData?.lastPlayedDate == null
-              ? null
-              : DateTime.tryParse(a.userData!.lastPlayedDate!.trim());
-          final dateB = b.userData?.lastPlayedDate == null
-              ? null
-              : DateTime.tryParse(b.userData!.lastPlayedDate!.trim());
-          if (dateA == null && dateB == null) return 0;
-          if (dateA == null) return -1;
-          if (dateB == null) return 1;
-          return dateA.compareTo(dateB);
-        case SortBy.dateCreated:
-          final dateA = a.dateCreated == null ? null : DateTime.tryParse(a.dateCreated!.trim());
-          final dateB = b.dateCreated == null ? null : DateTime.tryParse(b.dateCreated!.trim());
-          if (dateA == null && dateB == null) return 0;
-          if (dateA == null) return -1;
-          if (dateB == null) return 1;
-          return dateA.compareTo(dateB);
-        case SortBy.premiereDate:
-          final dateA = a.premiereDate == null ? null : DateTime.tryParse(a.premiereDate!.trim());
-          final dateB = b.premiereDate == null ? null : DateTime.tryParse(b.premiereDate!.trim());
-          if (dateA == null && dateB == null) return 0;
-          if (dateA == null) return -1;
-          if (dateB == null) return 1;
-          return dateA.compareTo(dateB);
-        case SortBy.playCount:
-          if (a.userData?.playCount == null || b.userData?.playCount == null) {
-            return 0;
-          } else {
-            return a.userData!.playCount.compareTo(b.userData!.playCount);
-          }
-        case SortBy.runtime:
-          if (a.runTimeTicks == null || b.runTimeTicks == null) {
-            return 0;
-          } else {
-            return a.runTimeTicks!.compareTo(b.runTimeTicks!);
-          }
-        case SortBy.productionYear:
-          final dateA = a.productionYear;
-          final dateB = b.productionYear;
-          if (dateA == null && dateB == null) return 0;
-          if (dateA == null) return -1;
-          if (dateB == null) return 1;
-          return dateA.compareTo(dateB);
-        case SortBy.inAlbumOrPlaylist:
-          // sort by ParentIndexNumber, then IndexNumber, then SortName
-          final parentIndexCompare = (a.parentIndexNumber ?? 0).compareTo(b.parentIndexNumber ?? 0);
-          if (parentIndexCompare != 0) return parentIndexCompare;
-          final indexCompare = (a.indexNumber ?? 0).compareTo(b.indexNumber ?? 0);
-          if (indexCompare != 0) return indexCompare;
-          return (a.sortName ?? "").compareTo(b.sortName ?? "");
-        case SortBy.budget:
-        case SortBy.revenue:
-        case SortBy.defaultOrder:
-          return 0;
-        case SortBy.random:
-          throw UnsupportedError(
-            "SortBy.random is handled outside this switch as per-comparison logic does not produce a good shuffle",
-          );
-      }
-    });
+  // What an item is sorted by is worked out once, not for each comparison.
+  List<BaseItemDto> sorted<K extends Object>(K? Function(BaseItemDto) keyOf, int Function(K?, K?) compare) {
+    final keyed = [for (final item in itemsToSort) (keyOf(item), item)];
+    keyed.sort((a, b) => compare(a.$1, b.$1));
+    return [for (final (_, item) in sortOrder == SortOrder.descending ? keyed.reversed : keyed) item];
   }
 
-  return sortOrder == SortOrder.descending ? itemsToSort.reversed.toList() : itemsToSort;
+  // Those that do not say are taken to be the same as any other.
+  List<BaseItemDto> by<K extends Comparable<Object>>(K? Function(BaseItemDto) keyOf) =>
+      sorted<K>(keyOf, (a, b) => a == null || b == null ? 0 : a.compareTo(b));
+  // Those that do not say come first.
+  List<BaseItemDto> byKnown<K extends Comparable<Object>>(K? Function(BaseItemDto) keyOf) =>
+      sorted<K>(keyOf, (a, b) => a == null ? (b == null ? 0 : -1) : (b == null ? 1 : a.compareTo(b)));
+  DateTime? date(String? written) => written == null ? null : DateTime.tryParse(written.trim());
+
+  switch (sortBy ?? SortBy.sortName) {
+    case SortBy.sortName:
+      return by<String>((item) => item.nameForSorting);
+    case SortBy.album:
+      return by<String>((item) => item.album);
+    case SortBy.albumArtist:
+      return by<String>((item) => item.albumArtist);
+    case SortBy.artist:
+      return by<String>((item) => item.artists?.sortedBy((e) => e).join(", "));
+    case SortBy.communityRating:
+      return by<num>((item) => item.communityRating);
+    case SortBy.criticRating:
+      return by<num>((item) => item.criticRating);
+    case SortBy.datePlayed:
+      return byKnown<DateTime>((item) => date(item.userData?.lastPlayedDate));
+    case SortBy.dateCreated:
+      return byKnown<DateTime>((item) => date(item.dateCreated));
+    case SortBy.premiereDate:
+      return byKnown<DateTime>((item) => date(item.premiereDate));
+    case SortBy.playCount:
+      return by<num>((item) => item.userData?.playCount);
+    case SortBy.runtime:
+      return by<num>((item) => item.runTimeTicks);
+    case SortBy.productionYear:
+      return byKnown<num>((item) => item.productionYear);
+    case SortBy.inAlbumOrPlaylist:
+      // sort by ParentIndexNumber, then IndexNumber, then SortName
+      return sorted<(int, int, String)>(
+        (item) => (item.parentIndexNumber ?? 0, item.indexNumber ?? 0, item.sortName ?? ""),
+        (a, b) {
+          final parentIndexCompare = a!.$1.compareTo(b!.$1);
+          if (parentIndexCompare != 0) return parentIndexCompare;
+          final indexCompare = a.$2.compareTo(b.$2);
+          return indexCompare != 0 ? indexCompare : a.$3.compareTo(b.$3);
+        },
+      );
+    case SortBy.budget:
+    case SortBy.revenue:
+    case SortBy.defaultOrder:
+      return sorted<String>((_) => null, (_, _) => 0);
+    case SortBy.random:
+      return [...itemsToSort]..shuffle();
+  }
 }
 
 // TODO / NOTE: Legacy Way of sorting artist tracks. New function is sortTracksLikeAlbums (see below)

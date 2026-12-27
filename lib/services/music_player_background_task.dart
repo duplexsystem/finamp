@@ -3,18 +3,26 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:finamp/services/downloads_service.dart';
+import 'package:finamp/services/server_line.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
+import 'package:finamp/services/app_visibility.dart';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/l10n/app_localizations.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/jellyfin_models.dart' as jellyfin_models;
 import 'package:finamp/services/current_track_metadata_provider.dart';
+import 'package:finamp/services/item_by_id_provider.dart';
 import 'package:finamp/services/favorite_provider.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/playback_history_service.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/radio_service_helper.dart' as radio_service_helper;
+import 'package:finamp/screens/equalizer_settings_screen.dart';
+import 'package:finamp/services/rustyamp/equalizer_band.dart';
+import 'package:finamp/services/rustyamp/output_profiles.dart';
+import 'package:finamp/services/rustyamp/rustyamp_just_audio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -300,18 +308,125 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   MusicPlayerBackgroundTask() {
     _audioServiceBackgroundTaskLogger.info("Starting audio service");
 
-    if (Platform.isWindows || Platform.isLinux) {
+    void useRustyAmp() {
+      _audioServiceBackgroundTaskLogger.info("Using the RustyAmp audio engine");
+      RustyAmpJustAudio.registerWith(
+        config: {
+          ...ServerLine.shared,
+          // "null" plays to nowhere: see tool/battery.
+          if (Platform.environment["RUSTYAMP_OUTPUT"] case final output?) "output": output,
+        },
+        server: () {
+          final userHelper = GetIt.instance<FinampUserHelper>();
+          final settings = FinampSettingsHelper.finampSettings;
+          return {
+            if (userHelper.currentUser != null) "jellyfin": {"server": userHelper.currentUser!.baseURL},
+            "headers": userHelper.authorizationHeaders,
+            // The engine streams the file itself when the connection allows it and steps down by itself when
+            // it does not. Asking for transcoding sets the most it may use.
+            "ceiling": settings.shouldTranscode ? settings.transcodeBitrate : null,
+            "fades": settings.rustyAmpSweetFades ? "sweet" : "off",
+            // The engine turns each track by its own gain, also while two of them overlap; the gains come with
+            // the tracks (below).
+            // As on the desktop before: the gain and the base gain together, and never above nothing.
+            "leveling": {
+              "mode": settings.volumeNormalizationActive ? "track" : "off",
+              "preamp_db": settings.volumeNormalizationIOSBaseGain,
+              "never_boost": true,
+            },
+            "equalizer": {
+              "enabled": settings.rustyAmpEqualizerEnabled,
+              "preamp_db": settings.rustyAmpEqualizerPreamp,
+              if (settings.rustyAmpEqualizerParametric)
+                "bands": [for (final band in EqualizerBand.decode(settings.rustyAmpEqualizerBands)) band.forEngine()]
+              else
+                "gains": EqualizerSettingsScreen.gainsOf(settings),
+            },
+            // Room for loud tracks when nothing levels them; leveling makes its own.
+            "headroom": {"db": settings.volumeNormalizationActive ? 0.0 : settings.rustyAmpHeadroom},
+            "limiter": {"on": settings.rustyAmpLimiter},
+            // How much of what was streamed is kept: what suits the device, unless there is a limit.
+            "cache": {"bytes": settings.rustyAmpCacheMegabytes > 0 ? settings.rustyAmpCacheMegabytes * 1000000 : null},
+            "sparkle": {
+              "on": settings.rustyAmpSparkle,
+              for (final (index, part) in const ["shimmer", "room", "stage", "depth", "energy"].indexed)
+                part: settings.rustyAmpSparkleAmounts.elementAtOrNull(index) ?? 0,
+            },
+            // Only spoken tracks are touched by these.
+            "speech": {"smart_speed": settings.rustyAmpSmartSpeed, "voice_boost": settings.rustyAmpVoiceBoost},
+            // The engine fades a pause itself, on the sample. Where no longer fade is set it is a brief one.
+            "pause_fades": {
+              "out_ms": settings.audioFadeOutDuration > Duration.zero
+                  ? settings.audioFadeOutDuration.inMilliseconds
+                  : (settings.rustyAmpSoftPause ? 300 : 0),
+              "in_ms": settings.audioFadeInDuration > Duration.zero
+                  ? settings.audioFadeInDuration.inMilliseconds
+                  : (settings.rustyAmpSoftPause ? 200 : 0),
+            },
+            "rate_matching": {"mode": settings.rustyAmpRateMatching},
+            // Which output, and how much audio it takes at a time; null for the system's own.
+            "output": {
+              "device": settings.rustyAmpOutputDevice.isEmpty ? null : settings.rustyAmpOutputDevice,
+              "period_ms": settings.rustyAmpOutputPeriodMilliseconds > 0
+                  ? settings.rustyAmpOutputPeriodMilliseconds
+                  : null,
+            },
+            // A month's allowance of mobile data. The engine counts what it fetches there; the month is named so
+            // that the count starts again with the next one.
+            "budgets": [
+              {
+                "id": "cellular",
+                "bytes": settings.rustyAmpMobileDataBudgetMegabytes > 0
+                    ? settings.rustyAmpMobileDataBudgetMegabytes * 1000000
+                    : null,
+                "period": "${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, "0")}",
+              },
+            ],
+          };
+        },
+      );
+      // The engine follows its settings as they are changed.
+      FinampSettingsHelper.finampSettingsListener.addListener(() => RustyAmpJustAudio.refresh(tracks: false));
+      // Out of sight, and with audio offloading allowed, it saves more power.
+      void power() => RustyAmpJustAudio.setPower(
+        inSight: AppVisibility.instance.value,
+        offload: FinampSettingsHelper.finampSettings.forceAudioOffloadingOnAndroid,
+      );
+      power();
+      AppVisibility.instance.addListener(power);
+      FinampSettingsHelper.finampSettingsListener.addListener(power);
+      // The equalizer keeps its settings apart for each output, if asked to.
+      RustyAmpOutputProfiles.start();
+      RustyAmpJustAudio.levelOf = _rustyAmpLevelOf;
+      RustyAmpJustAudio.placeOf = _rustyAmpPlaceOf;
+      RustyAmpJustAudio.onOutOfReach = () =>
+          GlobalSnackbar.message((context) => AppLocalizations.of(context)!.queueOutOfReach);
+      RustyAmpJustAudio.isSpeech = (tag) => tag is FinampQueueItem && _isSpeech(tag.baseItem);
+    }
+
+    final rustyAmpAvailable = RustyAmpJustAudio.isAvailable;
+    if (ServerLine.playsWithRustyAmp) {
+      useRustyAmp();
+    } else if (Platform.isWindows || Platform.isLinux) {
       _audioServiceBackgroundTaskLogger.info("Initializing media-kit for Windows/Linux");
       JustAudioMediaKit.title = "Finamp";
       JustAudioMediaKit.prefetchPlaylist = true; // cache upcoming tracks, enable gapless playback
       JustAudioMediaKit.bufferSize = FinampSettingsHelper.finampSettings.bufferSizeMegabytes * 1024 * 1024;
-      JustAudioMediaKit.ensureInitialized(linux: true, windows: true, macOS: false, iOS: false, android: false);
+      try {
+        JustAudioMediaKit.ensureInitialized(linux: true, windows: true, macOS: false, iOS: false, android: false);
+      } catch (e) {
+        // Usually libmpv is not installed. With RustyAmp bundled there is still something to play with.
+        if (!rustyAmpAvailable) rethrow;
+        _audioServiceBackgroundTaskLogger.warning("media-kit could not start ($e); falling back to RustyAmp");
+        useRustyAmp();
+      }
     }
 
     _androidAudioEffects = [];
     _iosAudioEffects = [];
 
-    if (Platform.isAndroid && FinampSettingsHelper.finampSettings.useAndroidGainEffect) {
+    // The RustyAmp engine levels by itself, and has no use for Android's effect.
+    if (Platform.isAndroid && FinampSettingsHelper.finampSettings.useAndroidGainEffect && !RustyAmpJustAudio.isActive) {
       _loudnessEnhancerEffect = AndroidLoudnessEnhancer();
       _androidAudioEffects.add(_loudnessEnhancerEffect!);
     } else {
@@ -472,6 +587,12 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       prevIosGain = iosGain;
       prevNormActive = normalizationActive;
       prevNormMode = normalizationMode;
+      if (RustyAmpJustAudio.isActive) {
+        // The engine does the leveling: it is told, and the volume is left alone.
+        RustyAmpJustAudio.refresh();
+        _volume.setReplayGainVolume(1.0);
+        return;
+      }
       // update replay gain settings every time settings are changed
       iosBaseVolumeGainFactor =
           pow(10.0, iosGain / 20.0)
@@ -509,22 +630,19 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     });
 
     // trigger sleep timer early if we're almost at the end of the final track
-    _player.positionStream.listen((position) {
-      if (sleepTimer?.remainingTracks == 1 &&
-          ((mediaItem.value?.duration ?? Duration.zero) - position).inMilliseconds / _player.speed <=
-              // even if fade out is disabled, we stop a bit early to avoid advancing to the next track
-              max(
-                Duration(milliseconds: 500).inMilliseconds,
-                FinampSettingsHelper.finampSettings.audioFadeOutDuration.inMilliseconds,
-              )) {
-        _audioServiceBackgroundTaskLogger.info(
-          "Sleep timer: triggering early end of final track "
-          "(remaining position: ${((mediaItem.value?.duration ?? Duration.zero) - position).inMilliseconds}ms, "
-          "threshold: ${max(Duration(milliseconds: 500).inMilliseconds, FinampSettingsHelper.finampSettings.audioFadeOutDuration.inMilliseconds)}ms)",
-        );
-        sleepTimer?.onTrackCompleted(trackEndedNormally: true, track: mediaItem.value);
-      }
+    void look() {
+      _finalTrackTimer?.cancel();
+      // A moment later, when the track and the position in it are known to belong together.
+      if (sleepTimer != null) _finalTrackTimer = Timer(const Duration(milliseconds: 250), _awaitEndOfFinalTrack);
+    }
+
+    ValueNotifier<int>? watched;
+    _timer.addListener(() {
+      watched?.removeListener(look);
+      watched = sleepTimer?.remainingNotifier?..addListener(look);
+      look();
     });
+    playbackState.listen((_) => look());
 
     // Special processing for state transitions.
     _player.processingStateStream.listen((event) async {
@@ -567,8 +685,8 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       _audioServiceBackgroundTaskLogger.severe("Player error code ${e.code}: ${e.message}");
       GlobalSnackbar.error(e);
     } on PlayerInterruptedException catch (e) {
+      // Another queue took its place while it loaded, which is nothing to bother the listener with.
       _audioServiceBackgroundTaskLogger.warning("Player interrupted: ${e.message}");
-      GlobalSnackbar.error(e);
     } catch (e) {
       _audioServiceBackgroundTaskLogger.severe("Player error ${e.toString()}");
       GlobalSnackbar.error(e);
@@ -637,6 +755,16 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     if (_shouldIgnorePlayPauseAfterRecentSkip) {
       return;
     }
+    if (RustyAmpJustAudio.isActive) {
+      // The engine fades in by itself.
+      if (_sleepFade != null) {
+        _sleepFade?.cancel();
+        _sleepFade = null;
+        // Playing on, the music comes back; from a pause it comes in with that.
+        RustyAmpJustAudio.fade(1.0, _player.playing ? const Duration(milliseconds: 500) : Duration.zero);
+      }
+      return _player.play();
+    }
     if (!disableFade && FinampSettingsHelper.finampSettings.audioFadeInDuration > Duration.zero) {
       return fadeInAndPlay();
     } else {
@@ -667,6 +795,11 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     );
     if (_shouldIgnorePlayPauseAfterRecentSkip) {
       return;
+    }
+    if (RustyAmpJustAudio.isActive) {
+      // And out. If it was fading for the sleep timer it stays where it got to until it plays again.
+      _sleepFade?.cancel();
+      return _player.pause();
     }
     if (!disableFade && FinampSettingsHelper.finampSettings.audioFadeOutDuration > Duration.zero) {
       return fadeOutAndPause();
@@ -1182,7 +1315,64 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     return skipToIndex(index);
   }
 
+  /// Whether an item is spoken word, by what it is or its genres. Its length says nothing: a long mix is music.
+  static bool _isSpeech(jellyfin_models.BaseItemDto item) =>
+      item.type == "AudioBook" ||
+      (item.genres ?? const <String>[]).any(
+        (genre) => MetadataProvider.speedControlGenres.any(genre.toLowerCase().contains),
+      );
+
+  /// The gain of each album the server has been asked about, for the RustyAmp engine. Null until the answer comes, or
+  /// when there is none.
+  static final Map<jellyfin_models.BaseItemId, double?> _albumGains = {};
+
+  /// The loudness of a track for the RustyAmp engine, by the normalization mode. Tracks are handed to the engine
+  /// before they play, so whether a track is among its album is judged by its own neighbours in the queue, not by
+  /// those of the track playing now.
+  static Map<String, double>? _rustyAmpLevelOf(dynamic tag, dynamic before, dynamic after) {
+    if (tag is! FinampQueueItem) return null;
+    final settings = FinampSettingsHelper.finampSettings;
+    final baseItem = tag.baseItem;
+    final album = baseItem.parentId;
+    bool shares(dynamic other) => album != null && other is FinampQueueItem && other.baseItem.parentId == album;
+    final inAlbum = shares(before) || shares(after);
+    final double? gain;
+    try {
+      gain = getGainForCurrentPlayback(tag.item, baseItem, inAlbum: inAlbum, albumGain: () => _albumGains[album]);
+    } catch (e) {
+      return null;
+    }
+    final mode = settings.volumeNormalizationMode;
+    if (gain == null && mode == VolumeNormalizationMode.albumOnly) {
+      // Not to be leveled at all: said outright, or the engine would go by its own measurement.
+      return {"gain_db": min(0.0, settings.volumeNormalizationIOSBaseGain)};
+    }
+    final byAlbum = mode == VolumeNormalizationMode.albumBased || (mode == VolumeNormalizationMode.hybrid && inAlbum);
+    if (settings.volumeNormalizationActive &&
+        byAlbum &&
+        baseItem.albumNormalizationGain == null &&
+        album != null &&
+        !_albumGains.containsKey(album)) {
+      _albumGains[album] = null;
+      // Servers before Jellyfin 12 give the album's gain only when asked for the album: take it up when it comes.
+      unawaited(
+        GetIt.instance<ProviderContainer>().read(itemByIdProvider(album).future).then((found) {
+          _albumGains[album] = found?.normalizationGain;
+          if (_albumGains[album] != null) RustyAmpJustAudio.syncLevels();
+        }, onError: (Object _) => _albumGains.remove(album)),
+      );
+    }
+    return gain == null ? null : {"track_gain_db": gain};
+  }
+
   void _applyVolumeNormalization(MediaItem? currentTrack) {
+    if (RustyAmpJustAudio.isActive) {
+      // The RustyAmp engine turns each track by its gain itself, so that two tracks that overlap each keep their
+      // own. Turning the volume as well would level twice.
+      // It looks after the gains itself as tracks and queue change.
+      _volume.setReplayGainVolume(1.0);
+      return;
+    }
     if (FinampSettingsHelper.finampSettings.volumeNormalizationActive && currentTrack != null) {
       final baseItem = jellyfin_models.BaseItemDto.fromJson(currentTrack.extras?["itemJson"] as Map<String, dynamic>);
 
@@ -1221,12 +1411,47 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   /// Handles a sleep timer triggering, pausing play and clearing the timer
   void completeSleepTimer() {
     _audioServiceBackgroundTaskLogger.info("Sleep timer completed, pausing playback");
-    pause();
+    final fade = SleepTimer.fadeDuration;
+    if (RustyAmpJustAudio.isActive && _player.playing && fade > Duration.zero) {
+      // Fades while it plays on, and pauses in silence. Playing or pausing meanwhile calls it off.
+      RustyAmpJustAudio.fade(0.0, fade);
+      _sleepFade = Timer(fade, pause);
+    } else {
+      pause();
+    }
     _timer.value?.cancel();
     _timer.value = null;
     // stop playback reporting, since the playback is not expected to resume in the near future
     GetIt.instance<PlaybackHistoryService>().reportPlaybackStopped();
   }
+
+  Timer? _finalTrackTimer;
+
+  /// Waits, while the last track of the sleep timer plays, for the moment it has to act: a little before the end, even
+  /// if fade out is disabled, to avoid advancing to the next track.
+  void _awaitEndOfFinalTrack() {
+    _finalTrackTimer?.cancel();
+    final track = mediaItem.value;
+    final duration = track?.duration;
+    if (sleepTimer?.remainingTracks != 1 || !_player.playing || duration == null) return;
+    final fade = SleepTimer.fadeDuration;
+    final threshold = fade > const Duration(milliseconds: 500) ? fade : const Duration(milliseconds: 500);
+    final left = (duration - _player.position) * (1 / _player.speed);
+    if (left > threshold) {
+      if (_player.processingState == ProcessingState.ready) {
+        _finalTrackTimer = Timer(left - threshold, _awaitEndOfFinalTrack);
+      }
+      return;
+    }
+    _audioServiceBackgroundTaskLogger.info(
+      "Sleep timer: triggering early end of final track "
+      "(remaining: ${left.inMilliseconds}ms, threshold: ${threshold.inMilliseconds}ms)",
+    );
+    sleepTimer?.onTrackCompleted(trackEndedNormally: true, track: track);
+  }
+
+  /// Runs while the RustyAmp engine fades out for the sleep timer, and is kept until playback goes on.
+  Timer? _sleepFade;
 
   /// Starts the new sleep timer
   void startSleepTimer(SleepTimer newSleepTimer) {
@@ -1360,6 +1585,37 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     });
   }
 
+  /// Whether there is a way to play [item] at the moment: it is downloaded, may be streamed, or was before.
+  bool canPlay(MediaItem item) =>
+      item.extras!["downloadedTrackPath"] != null ||
+      !FinampSettingsHelper.finampSettings.isOffline ||
+      RustyAmpJustAudio.isKept(item);
+
+  /// Whether the server is to be left alone. Not once the connection for want of which offline mode turned itself on is
+  /// back: it is some seconds until that turns it off again, which the music is not to wait for.
+  static bool get _staysOffline {
+    final settings = FinampSettingsHelper.finampSettings;
+    if (!settings.isOffline) return false;
+    if (!settings.autoOfflineListenerActive || RustyAmpJustAudio.online != true) return true;
+    return switch (settings.autoOffline) {
+      AutoOfflineOption.disconnected => false,
+      AutoOfflineOption.network => RustyAmpJustAudio.metered,
+      AutoOfflineOption.unreachable || AutoOfflineOption.disabled => true,
+    };
+  }
+
+  /// Tells RustyAmp where to find a track as things are now: it may have been downloaded since it was queued.
+  static ({String? path, bool mayStream})? _rustyAmpPlaceOf(dynamic tag) {
+    if (tag is! FinampQueueItem) return null;
+    final path = GetIt.instance<DownloadsService>().getTrackDownload(id: tag.baseItemId)?.file?.path;
+    tag.item.extras!.addAll({
+      "downloadedTrackPath": path,
+      "isDownloaded": path != null,
+      "android.media.extra.DOWNLOAD_STATUS": path != null ? 2 : 0,
+    });
+    return (path: path, mayStream: !_staysOffline);
+  }
+
   /// Syncs the list of MediaItems (_queue) with the internal queue of the player.
   /// Called by onAddQueueItem and onUpdateQueue.
   Future<AudioSource> _queueItemToAudioSource(FinampQueueItem queueItem) async {
@@ -1370,7 +1626,8 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       // If offline, we throw an error so that we don't accidentally stream from
       // the internet. See the big comment in _trackUri() to see why this was
       // passed in extras.
-      if (queueItem.item.extras!["isOffline"] as bool) {
+      // RustyAmp keeps track of that itself, and passes over the item while it is so.
+      if (queueItem.item.extras!["isOffline"] as bool && !RustyAmpJustAudio.isActive) {
         return Future.error("Offline mode enabled but downloaded track not found.");
       } else {
         final headers = GetIt.instance<FinampUserHelper>().authorizationHeaders;
@@ -1582,7 +1839,15 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   Future<void> setCaptioningEnabled(bool enabled) async {}
 }
 
-double? getGainForCurrentPlayback(MediaItem currentTrack, jellyfin_models.BaseItemDto? item) {
+/// The normalization gain of a track by the mode that is set. [inAlbum] says whether it is played among tracks of its
+/// album; left out, that is judged by the queue around the track playing now.
+/// [albumGain] gives the album's gain when the track does not say it; without it, the track's metadata is asked for it.
+double? getGainForCurrentPlayback(
+  MediaItem currentTrack,
+  jellyfin_models.BaseItemDto? item, {
+  bool? inAlbum,
+  double? Function()? albumGain,
+}) {
   final baseItem =
       item ?? jellyfin_models.BaseItemDto.fromJson(currentTrack.extras?["itemJson"] as Map<String, dynamic>);
 
@@ -1594,12 +1859,14 @@ double? getGainForCurrentPlayback(MediaItem currentTrack, jellyfin_models.BaseIt
 
   switch (FinampSettingsHelper.finampSettings.volumeNormalizationMode) {
     case VolumeNormalizationMode.hybrid
-        when GetIt.instance<QueueService>().getQueue().isCurrentlyPlayingTracksFromSameAlbum():
+        when inAlbum ?? GetIt.instance<QueueService>().getQueue().isCurrentlyPlayingTracksFromSameAlbum():
     case VolumeNormalizationMode.albumBased:
       // metadataProvider is still used for Jellyfin <12.0
       final albumNormalizationGain =
           baseItem.albumNormalizationGain ??
-          providerContainer.read(metadataProvider(baseItem)).valueOrNull?.albumNormalizationGain;
+          (albumGain != null
+              ? albumGain()
+              : providerContainer.read(metadataProvider(baseItem)).valueOrNull?.albumNormalizationGain);
 
       effectiveGainChange =
           albumNormalizationGain ??

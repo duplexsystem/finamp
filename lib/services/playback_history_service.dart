@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:collection/collection.dart';
+import 'package:finamp/services/server_line.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:finamp/services/discord_rpc.dart';
 import 'package:finamp/services/music_player_background_task.dart';
@@ -47,11 +49,23 @@ class PlaybackHistoryService {
   final int _maxQueueLengthToReport = 100;
 
   PlaybackHistoryService() {
+    // The settings that have to do with what the server is told, and how often
+    (bool, bool, bool, int) concerned() {
+      final settings = FinampSettingsHelper.finampSettings;
+      return (
+        settings.isOffline,
+        settings.enablePlayon,
+        settings.reportQueueToServer,
+        settings.periodicPlaybackSessionUpdateFrequencySeconds,
+      );
+    }
+
+    var before = concerned();
     FinampSettingsHelper.finampSettingsListener.addListener(() {
-      final isOffline = FinampSettingsHelper.finampSettings.isOffline;
-      if (!isOffline) {
-        _updatePlaybackInfo();
-      }
+      final now = concerned();
+      if (now == before) return;
+      before = now;
+      _updatePlaybackInfo();
     });
 
     bool throttleRemoteSessionReporting = false;
@@ -197,6 +211,16 @@ class PlaybackHistoryService {
       }
     });
 
+    ServerLine.listen("report_refused", (event) {
+      // The server will never take it, so it is noted here for the listener to submit otherwise.
+      final itemId = (event["body"] as Map?)?["ItemId"];
+      _playbackHistoryServiceLogger.warning("The server refused ${event["path"]}: ${event["status"]}");
+      final stopped = event["path"] == "/Sessions/Playing/Stopped"
+          ? _history.lastWhereOrNull((listen) => listen.item.baseItem.id.raw == itemId)
+          : null;
+      if (stopped != null) unawaited(_offlineListenLogHelper.logOfflineListen(stopped.item.item, stopped.endTime));
+    });
+
     // initialize periodic session updates
     _resetPeriodicUpdates();
 
@@ -218,6 +242,8 @@ class PlaybackHistoryService {
 
   void _resetPeriodicUpdates() {
     _periodicUpdateTimer?.cancel(); // remove old timer
+    // RustyAmp does this by itself, without waking the app
+    if (JellyfinApiHelper.reportsThroughLine) return;
 
     _periodicUpdateTimer = Timer.periodic(
       Duration(seconds: FinampSettingsHelper.finampSettings.periodicPlaybackSessionUpdateFrequencySeconds),
@@ -548,7 +574,17 @@ class PlaybackHistoryService {
     }
   }
 
+  DateTime? _pausedSince;
+
   Future<void> _reportPeriodicSessionStatus() async {
+    if (_audioService.playbackState.value.playing) {
+      _pausedSince = null;
+    } else {
+      // Nothing changes while paused. The server is reminded for a while, then left to forget the session, rather than
+      // waking the radio through the night. It hears of it again when playback goes on.
+      _pausedSince ??= DateTime.now();
+      if (DateTime.now().difference(_pausedSince!) > const Duration(minutes: 10)) return;
+    }
     await _updatePlaybackInfo();
   }
 
@@ -637,7 +673,7 @@ class PlaybackHistoryService {
         (FinampSettingsHelper.finampSettings.enablePlayon || FinampSettingsHelper.finampSettings.reportQueueToServer)) {
       final queue = _queueService
           .peekQueue(next: _maxQueueLengthToReport)
-          .map((e) => jellyfin_models.QueueItem(id: e.baseItem.id.raw, playlistItemId: e.type.name))
+          .map((e) => jellyfin_models.QueueItem(id: e.baseItemId.raw, playlistItemId: e.type.name))
           .toList();
       return queue;
     } else {

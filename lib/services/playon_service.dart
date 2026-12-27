@@ -1,13 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
+import 'package:finamp/services/rustyamp/rustyamp_link.dart';
+import 'package:finamp/services/server_line.dart';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/screens/music_screen.dart';
 import 'package:finamp/screens/settings_screen.dart';
+import 'package:finamp/services/app_visibility.dart';
 import 'package:finamp/services/favorite_provider.dart';
+import 'package:finamp/services/network_manager.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -44,6 +49,14 @@ class PlayOnService {
 
   Future<void> initialize() async {
     _playOnServiceLogger.info("Initializing PlayOn service");
+
+    ServerLine.listen("remote", (event) {
+      if (abortConnect) return;
+      final connected = event["connected"] == true;
+      _playOnServiceLogger.info(connected ? "WebSocket connection to server established" : "WebSocket connection lost");
+      socketState = connected ? SocketState.connected : SocketState.connecting;
+    });
+    ServerLine.listen("remote_message", (event) => _handleMessage(event["text"]));
 
     // Turn on/off when offline mode is toggled
     var settingsListener = FinampSettingsHelper.finampSettingsListener;
@@ -83,8 +96,19 @@ class PlayOnService {
     // Try reconnecting once again when the user begins interacting again, if still disconnected
     AppLifecycleListener(
       onRestart: () {},
-      onHide: () {},
+      onHide: () {
+        _restTimer?.cancel();
+        _restTimer = Timer(const Duration(seconds: 30), _restIfDue);
+      },
       onShow: () {
+        _restTimer?.cancel();
+        if (_rested) {
+          _rested = false;
+          _playOnServiceLogger.info("App visible again, reconnecting.");
+          startListener();
+          return;
+        }
+        RustyAmpLink.main?.command({"op": "nudge"});
         if (socketState == SocketState.disconnected && FinampSettingsHelper.finampSettings.enablePlayon) {
           _playOnServiceLogger.info("App in foreground and visible, attempting to reconnect.");
           _startReconnectionLoop();
@@ -96,7 +120,30 @@ class PlayOnService {
     await startListener();
   }
 
+  Timer? _restTimer;
+  bool _rested = false;
+
+  /// Whether the connection would cost more than it is worth: each message that keeps it open wakes the phone's mobile
+  /// radio, which then stays on for seconds, twice a minute. So it is given up on mobile data while the app is out of
+  /// sight, unless another device is controlling playback, and taken up when the app is looked at again.
+  bool get _restIsDue =>
+      !AppVisibility.instance.value &&
+      !isControlled &&
+      GetIt.instance<ProviderContainer>().read(networkConnectivityProvider).value == FinampConnectivityState.cellular;
+
+  void _restIfDue() {
+    if (!_restIsDue || socketState == SocketState.disconnected) return;
+    _playOnServiceLogger.info("Out of sight on mobile data, closing PlayOn listener until the app is visible");
+    _rested = true;
+    closeListener();
+  }
+
   Future<void> startListener() async {
+    if (_restIsDue && (Platform.isAndroid || Platform.isIOS)) {
+      _rested = true;
+      return;
+    }
+    _rested = false;
     abortConnect = false;
     try {
       if (!FinampSettingsHelper.finampSettings.isOffline &&
@@ -106,58 +153,68 @@ class PlayOnService {
         _playOnServiceLogger.info("Attempting to start PlayOn listener");
         socketState = SocketState.connecting;
 
-        await _jellyfinApiHelper.updateCapabilitiesFull(
-          ClientCapabilities(
-            supportsMediaControl: true,
-            supportsPersistentIdentifier: true,
-            playableMediaTypes: ["Audio"],
-            supportedCommands: [
-              "MoveUp",
-              "MoveDown",
-              "MoveLeft",
-              "MoveRight",
-              "PageUp",
-              "PageDown",
-              "PreviousLetter",
-              "NextLetter",
-              "ToggleOsd",
-              "ToggleContextMenu",
-              "Select",
-              "Back",
-              "TakeScreenshot",
-              "SendKey",
-              "SendString",
-              "GoHome",
-              "GoToSettings",
-              "VolumeUp",
-              "VolumeDown",
-              "Mute",
-              "Unmute",
-              "ToggleMute",
-              "SetVolume",
-              "SetAudioStreamIndex",
-              "SetSubtitleStreamIndex",
-              "ToggleFullscreen",
-              "DisplayContent",
-              "GoToSearch",
-              "DisplayMessage",
-              "SetRepeatMode",
-              "ChannelUp",
-              "ChannelDown",
-              "Guide",
-              "ToggleStats",
-              "PlayMediaSource",
-              "PlayTrailers",
-              "SetShuffleQueue",
-              "PlayState",
-              "PlayNext",
-              "ToggleOsdMenu",
-              "Play",
-              "SetMaxStreamingBitrate",
-              "SetPlaybackOrder",
-            ],
-          ),
+        final capabilities = ClientCapabilities(
+          supportsMediaControl: true,
+          supportsPersistentIdentifier: true,
+          playableMediaTypes: ["Audio"],
+          supportedCommands: [
+            "MoveUp",
+            "MoveDown",
+            "MoveLeft",
+            "MoveRight",
+            "PageUp",
+            "PageDown",
+            "PreviousLetter",
+            "NextLetter",
+            "ToggleOsd",
+            "ToggleContextMenu",
+            "Select",
+            "Back",
+            "TakeScreenshot",
+            "SendKey",
+            "SendString",
+            "GoHome",
+            "GoToSettings",
+            "VolumeUp",
+            "VolumeDown",
+            "Mute",
+            "Unmute",
+            "ToggleMute",
+            "SetVolume",
+            "SetAudioStreamIndex",
+            "SetSubtitleStreamIndex",
+            "ToggleFullscreen",
+            "DisplayContent",
+            "GoToSearch",
+            "DisplayMessage",
+            "SetRepeatMode",
+            "ChannelUp",
+            "ChannelDown",
+            "Guide",
+            "ToggleStats",
+            "PlayMediaSource",
+            "PlayTrailers",
+            "SetShuffleQueue",
+            "PlayState",
+            "PlayNext",
+            "ToggleOsdMenu",
+            "Play",
+            "SetMaxStreamingBitrate",
+            "SetPlaybackOrder",
+          ],
         );
+        final line = ServerLine.ready;
+        if (line != null) {
+          // RustyAmp keeps the connection: only a command wakes the app. It tries again by itself when it breaks.
+          line.command({
+            "op": "remote",
+            "path": "/socket",
+            "greeting": {"path": "/Sessions/Capabilities/Full", "body": capabilities.toJson()},
+            "again_after": FinampSettingsHelper.finampSettings.playOnReconnectionDelay,
+          });
+          return;
+        }
+        await _jellyfinApiHelper.updateCapabilitiesFull(capabilities);
         if (abortConnect) {
           socketState = SocketState.disconnected;
           return;
@@ -252,6 +309,11 @@ class PlayOnService {
   void closeListener() {
     abortConnect = true;
     _playOnServiceLogger.info("Closing playon session");
+    if (RustyAmpLink.main != null) {
+      RustyAmpLink.main!.command({"op": "remote"});
+      socketState = SocketState.disconnected;
+      return;
+    }
     switch (socketState) {
       case SocketState.connected:
         _channel.sink.add('{"MessageType":"SessionsStop"}');
@@ -271,6 +333,10 @@ class PlayOnService {
   /// hand-off.  Waiting for an in-progress connection keeps an old attempt
   /// from being revived when the new one clears [abortConnect].
   Future<void> reconnectAfterNetworkChange() async {
+    if (socketState != SocketState.disconnected && ServerLine.ready != null) {
+      // RustyAmp has been told, and does this by itself. If the server is at another address now, it knows that as well.
+      return;
+    }
     closeListener();
     for (var attempt = 0; socketState == SocketState.connecting && attempt < 4; attempt++) {
       await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -349,6 +415,7 @@ class PlayOnService {
                   _playOnServiceLogger.info("Mark remote controlling as stale");
                   isControlled = false;
                   _isControlledSubscription?.cancel();
+                  _restIfDue();
                 });
             switch (request['Data']['Command']) {
               case "Stop":

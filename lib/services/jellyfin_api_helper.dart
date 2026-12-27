@@ -3,18 +3,21 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:finamp/services/rustyamp/rustyamp_just_audio.dart';
+import 'package:finamp/services/rustyamp/rustyamp_link.dart';
+import 'package:finamp/services/server_line.dart';
+import 'package:finamp/services/server_ping.dart';
 import 'package:chopper/chopper.dart' hide Level;
 import 'package:collection/collection.dart';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/services/client_certificate_installer.dart';
 import 'package:finamp/services/finamp_logs_helper.dart';
-import 'package:finamp/services/http_aggregate_logging_interceptor.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_user_certificates_android/flutter_user_certificates_android.dart';
 import 'package:get_it/get_it.dart';
-import 'package:http/io_client.dart' as http;
+import 'package:http/http.dart' as http;
 import 'package:isar/isar.dart';
 import 'package:logging/logging.dart';
 import 'package:path_provider/path_provider.dart';
@@ -82,6 +85,7 @@ class JellyfinApiHelper {
       loggingPort.sendPort,
       FinampSettingsHelper.finampSettings.verboseLogging,
       FinampSettingsHelper.finampSettings.followRedirects,
+      ServerLine.config,
     ));
     Future.sync(() async {
       _workerIsolatePort = await startupPort.first as SendPort?;
@@ -99,7 +103,7 @@ class JellyfinApiHelper {
   /// This should only be run in a worker isolate
   /// Sets up singletons and listens for work.
   static Future<void> _processRequestsBackground(
-    (SendPort, RootIsolateToken, ClientCertificate?, String, SendPort, bool, bool) input,
+    (SendPort, RootIsolateToken, ClientCertificate?, String, SendPort, bool, bool, Map<String, dynamic>?) input,
   ) async {
     BackgroundIsolateBinaryMessenger.ensureInitialized(input.$2);
     ReceivePort requestPort = ReceivePort();
@@ -127,6 +131,8 @@ class JellyfinApiHelper {
       ClientCertificateInstaller().installCertificateInSecurityContext(input.$3!, SecurityContext.defaultContext);
     }
 
+    ServerLine.startWorker(input.$8);
+
     input.$1.send(requestPort.sendPort);
     final dir = (Platform.isAndroid || Platform.isIOS)
         ? await getApplicationDocumentsDirectory()
@@ -152,7 +158,9 @@ class JellyfinApiHelper {
     requestPort.listen((request) {
       var (func, outputPort) = request as (Future<dynamic> Function(jellyfin_api.JellyfinApi), SendPort);
       Future.sync(() => func(backgroundApi)).then(outputPort.send).catchError((Object error, StackTrace stack) {
-        _jellyfinApiHelperLogger.severe("Error processing background request - $error", error, stack);
+        // What a screen asked for before it was left is no fault.
+        final level = error is http.RequestAbortedException ? Level.FINE : Level.SEVERE;
+        _jellyfinApiHelperLogger.log(level, "Error processing background request - $error", error, stack);
         outputPort.send(error);
       });
     });
@@ -208,7 +216,7 @@ class JellyfinApiHelper {
     }
     ReceivePort port = ReceivePort();
     try {
-      _workerIsolatePort!.send((func, port.sendPort));
+      _workerIsolatePort!.send((ScreenRequests.carrying(func), port.sendPort));
     } catch (e) {
       GlobalSnackbar.error(e);
       port.close();
@@ -434,51 +442,6 @@ class JellyfinApiHelper {
             nameLessThan: nameLessThan,
           );
         }
-      } else if (parentItem?.type == "MusicArtist") {
-        // For getting the children of artists, we need to use
-        // artistIDs or albumArtistIds instead of parentId
-        // also, in order to only get the items from within one library
-        // we have to use a separated libraryFilter,
-        if (artistType == ArtistType.albumArtist || artistType == null) {
-          // Albums of Album Artists
-          response = await api.getItems(
-            userId: currentUserId,
-            parentId: libraryFilter,
-            albumArtistIds: parentItem?.id.raw,
-            includeItemTypes: includeItemTypes,
-            recursive: recursive,
-            sortBy: sortBy,
-            sortOrder: sortOrder,
-            searchTerm: searchTerm,
-            filters: filters,
-            albumIds: albumIds?.join(","),
-            genreIds: genreFilter?.raw,
-            startIndex: startIndex,
-            limit: limit,
-            fields: fields,
-            isFavorite: isFavorite,
-          );
-        } else {
-          //artistType == ArtistType.artist
-          // Performing Artists
-          response = await api.getItems(
-            userId: currentUserId,
-            parentId: libraryFilter,
-            artistIds: parentItem?.id.raw,
-            includeItemTypes: includeItemTypes,
-            recursive: recursive,
-            sortBy: sortBy,
-            sortOrder: sortOrder,
-            searchTerm: searchTerm,
-            filters: filters,
-            albumIds: albumIds?.join(","),
-            genreIds: genreFilter?.raw,
-            startIndex: startIndex,
-            limit: limit,
-            fields: fields,
-            isFavorite: isFavorite,
-          );
-        }
       } else if (includeItemTypes == "MusicGenre") {
         response = await api.getGenres(
           parentId: parentItem?.id,
@@ -493,29 +456,18 @@ class JellyfinApiHelper {
           nameStartsWith: nameStartsWith,
           nameLessThan: nameLessThan,
         );
-      } else if (parentItem?.type == "MusicGenre") {
-        response = await api.getItems(
-          parentId: libraryFilter,
-          userId: currentUserId,
-          albumIds: albumIds?.join(","),
-          genreIds: parentItem?.id.raw,
-          includeItemTypes: includeItemTypes,
-          recursive: recursive,
-          sortBy: sortBy,
-          sortOrder: sortOrder,
-          searchTerm: searchTerm,
-          filters: filters,
-          startIndex: startIndex,
-          limit: limit,
-          fields: fields,
-          isFavorite: isFavorite,
-        );
       } else {
-        // This will be run when getting albums, tracks in albums, and stuff like
-        // that.
+        // This will be run when getting albums, tracks in albums, and stuff like that.
+        // The children of artists and genres are not found by parentId but by ids of their own. What is given as
+        // parentId then is the library they are to come from.
+        final ofArtist = parentItem?.type == "MusicArtist";
+        final ofGenre = parentItem?.type == "MusicGenre";
+        final byAlbumArtist = artistType == ArtistType.albumArtist || artistType == null;
         response = await api.getItems(
           userId: currentUserId,
-          parentId: parentItem?.id,
+          parentId: ofArtist || ofGenre ? libraryFilter : parentItem?.id,
+          albumArtistIds: ofArtist && byAlbumArtist ? parentItem?.id.raw : null,
+          artistIds: ofArtist && !byAlbumArtist ? parentItem?.id.raw : null,
           includeItemTypes: includeItemTypes,
           recursive: recursive,
           sortBy: sortBy,
@@ -523,7 +475,7 @@ class JellyfinApiHelper {
           searchTerm: searchTerm,
           filters: filters,
           albumIds: albumIds?.join(","),
-          genreIds: genreFilter?.raw,
+          genreIds: ofGenre ? parentItem?.id.raw : genreFilter?.raw,
           startIndex: startIndex,
           limit: limit,
           ids: itemIds?.join(","),
@@ -852,9 +804,34 @@ class JellyfinApiHelper {
     await jellyfinApi.updateCapabilitiesFull(capabilities);
   }
 
+  /// Whether RustyAmp plays and tells the server about it: it then says by itself, every so often, where playback is,
+  /// and keeps what could not be sent for when it can.
+  static bool get reportsThroughLine => RustyAmpJustAudio.isActive && RustyAmpLink.main != null;
+
+  bool _reportThroughLine(String path, PlaybackProgressInfo info, {required bool counts, required bool goesOn}) {
+    final line = reportsThroughLine ? ServerLine.ready : null;
+    if (line == null) return false;
+    final body = info.toJson();
+    line.report(
+      path,
+      body,
+      counts: counts,
+      repeat: goesOn
+          ? RustyAmpRepeat(
+              "/Sessions/Playing/Progress",
+              // The server has the queue from this report.
+              {...body, "NowPlayingQueue": null},
+              Duration(seconds: FinampSettingsHelper.finampSettings.periodicPlaybackSessionUpdateFrequencySeconds),
+            )
+          : null,
+    );
+    return true;
+  }
+
   /// Tells the Jellyfin server that playback has started
   Future<void> reportPlaybackStart(PlaybackProgressInfo playbackProgressInfo) async {
     assert(_verifyCallable());
+    if (_reportThroughLine("/Sessions/Playing", playbackProgressInfo, counts: true, goesOn: true)) return;
     final response = await jellyfinApi.startPlayback(playbackProgressInfo);
     if (response.toString().isNotEmpty) {
       throw response as Object;
@@ -864,6 +841,7 @@ class JellyfinApiHelper {
   /// Updates player progress so that Jellyfin can track what we're listening to
   Future<void> updatePlaybackProgress(PlaybackProgressInfo playbackProgressInfo) async {
     assert(_verifyCallable());
+    if (_reportThroughLine("/Sessions/Playing/Progress", playbackProgressInfo, counts: false, goesOn: true)) return;
     final response = await jellyfinApi.playbackStatusUpdate(playbackProgressInfo);
     if (response.toString().isNotEmpty) {
       throw response as Object;
@@ -873,6 +851,7 @@ class JellyfinApiHelper {
   /// Tells Jellyfin that we've stopped listening to music (called when the audio service is stopped)
   Future<void> stopPlaybackProgress(PlaybackProgressInfo playbackProgressInfo) async {
     assert(_verifyCallable());
+    if (_reportThroughLine("/Sessions/Playing/Stopped", playbackProgressInfo, counts: true, goesOn: false)) return;
     final response = await jellyfinApi.playbackStatusStopped(playbackProgressInfo);
     if (response.toString().isNotEmpty) {
       throw response as Object;
@@ -1180,34 +1159,8 @@ class JellyfinApiHelper {
     }
   }
 
-  Future<bool> _pingSpecificServer(String url) async {
-    final client = ChopperClient(
-      baseUrl: Uri.tryParse(url),
-      client: http.IOClient(HttpClient()..connectionTimeout = const Duration(seconds: 3)),
-      interceptors: [jellyfin_api.JellyfinSpecificInterceptor(url), HttpAggregateLoggingInterceptor()],
-      converter: JsonConverter(),
-    );
-
-    final Request $request = Request('GET', Uri.parse("/System/Endpoint"), client.baseUrl);
-
-    try {
-      Response<dynamic> response = await client.send<dynamic, dynamic>($request);
-      if (response.statusCode != 200) return false;
-      final body = response.bodyOrThrow as Map<String, dynamic>;
-      // If IsInNetwork doesn't exist -> return false
-      // because then its not a jellyfin server
-      return body.containsKey("IsInNetwork");
-    } catch (e) {
-      _jellyfinApiHelperLogger.severe('Server reachability check failed', e);
-      return false;
-    } finally {
-      // This short-lived client is not part of JellyfinApiHelper's managed
-      // pool. Chopper does not close a custom IOClient, so release both
-      // layers after every probe.
-      client.dispose();
-      client.httpClient.close();
-    }
-  }
+  Future<bool> _pingSpecificServer(String url) =>
+      pingServer(url, headers: _finampUserHelper.authorizationHeaders, client: ServerLine.client());
 
   Future<bool> pingLocalServer() async {
     FinampUser? user = GetIt.instance<FinampUserHelper>().currentUser;

@@ -1371,6 +1371,212 @@ extension FinampSetters on FinampSettingsHelper {
     ).put("FinampSettings", finampSettingsTemp);
   }
 
+  static void setUseRustyAmp(bool newUseRustyAmp) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.useRustyAmp = newUseRustyAmp;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpSweetFades(bool newRustyAmpSweetFades) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpSweetFades = newRustyAmpSweetFades;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpMobileDataBudgetMegabytes(
+    int newRustyAmpMobileDataBudgetMegabytes,
+  ) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpMobileDataBudgetMegabytes =
+        newRustyAmpMobileDataBudgetMegabytes;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpEqualizerEnabled(bool newRustyAmpEqualizerEnabled) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpEqualizerEnabled = newRustyAmpEqualizerEnabled;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpEqualizerGains(
+    List<double> newRustyAmpEqualizerGains,
+  ) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    if (finampSettingsTemp.rustyAmpEqualizerGains ==
+        newRustyAmpEqualizerGains) {
+      newRustyAmpEqualizerGains = newRustyAmpEqualizerGains.toList();
+    }
+    finampSettingsTemp.rustyAmpEqualizerGains = newRustyAmpEqualizerGains;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpEqualizerPreamp(double newRustyAmpEqualizerPreamp) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpEqualizerPreamp = newRustyAmpEqualizerPreamp;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpHeadroom(double newRustyAmpHeadroom) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpHeadroom = newRustyAmpHeadroom;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpLimiter(bool newRustyAmpLimiter) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpLimiter = newRustyAmpLimiter;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpRateMatching(String newRustyAmpRateMatching) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpRateMatching = newRustyAmpRateMatching;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpOutputDevice(String newRustyAmpOutputDevice) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpOutputDevice = newRustyAmpOutputDevice;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpOutputPeriodMilliseconds(
+    int newRustyAmpOutputPeriodMilliseconds,
+  ) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpOutputPeriodMilliseconds =
+        newRustyAmpOutputPeriodMilliseconds;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpEqualizerPerOutput(
+    bool newRustyAmpEqualizerPerOutput,
+  ) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpEqualizerPerOutput =
+        newRustyAmpEqualizerPerOutput;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpEqualizerByOutput(String output, String newValue) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    try {
+      finampSettingsTemp.rustyAmpEqualizerByOutput[output] = newValue;
+    } on UnsupportedError {
+      // We were using the default const map directly.  Clone to allow modifications.
+      finampSettingsTemp.rustyAmpEqualizerByOutput = Map.from(
+        finampSettingsTemp.rustyAmpEqualizerByOutput,
+      );
+      finampSettingsTemp.rustyAmpEqualizerByOutput[output] = newValue;
+    }
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpSoftPause(bool newRustyAmpSoftPause) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpSoftPause = newRustyAmpSoftPause;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpSleepFadeSeconds(int newRustyAmpSleepFadeSeconds) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpSleepFadeSeconds = newRustyAmpSleepFadeSeconds;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpSmartSpeed(bool newRustyAmpSmartSpeed) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpSmartSpeed = newRustyAmpSmartSpeed;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpVoiceBoost(bool newRustyAmpVoiceBoost) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpVoiceBoost = newRustyAmpVoiceBoost;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpEqualizerParametric(
+    bool newRustyAmpEqualizerParametric,
+  ) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpEqualizerParametric =
+        newRustyAmpEqualizerParametric;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpEqualizerBands(String newRustyAmpEqualizerBands) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpEqualizerBands = newRustyAmpEqualizerBands;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpSparkle(bool newRustyAmpSparkle) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpSparkle = newRustyAmpSparkle;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpSparkleAmounts(List<int> newRustyAmpSparkleAmounts) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    if (finampSettingsTemp.rustyAmpSparkleAmounts ==
+        newRustyAmpSparkleAmounts) {
+      newRustyAmpSparkleAmounts = newRustyAmpSparkleAmounts.toList();
+    }
+    finampSettingsTemp.rustyAmpSparkleAmounts = newRustyAmpSparkleAmounts;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
+  static void setRustyAmpCacheMegabytes(int newRustyAmpCacheMegabytes) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.rustyAmpCacheMegabytes = newRustyAmpCacheMegabytes;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
   static void setBufferDuration(Duration newBufferDuration) {
     FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
     finampSettingsTemp.bufferDuration = newBufferDuration;
@@ -1833,6 +2039,78 @@ extension FinampSettingsProviderSelectors on StreamProvider<FinampSettings> {
   );
   ProviderListenable<int?> get playerQueueLimit => finampSettingsProvider
       .select((value) => value.requireValue.playerQueueLimit);
+  ProviderListenable<bool> get useRustyAmp =>
+      finampSettingsProvider.select((value) => value.requireValue.useRustyAmp);
+  ProviderListenable<bool> get rustyAmpSweetFades => finampSettingsProvider
+      .select((value) => value.requireValue.rustyAmpSweetFades);
+  ProviderListenable<int> get rustyAmpMobileDataBudgetMegabytes =>
+      finampSettingsProvider.select(
+        (value) => value.requireValue.rustyAmpMobileDataBudgetMegabytes,
+      );
+  ProviderListenable<bool> get rustyAmpEqualizerEnabled =>
+      finampSettingsProvider.select(
+        (value) => value.requireValue.rustyAmpEqualizerEnabled,
+      );
+  ProviderListenable<List<double>> get rustyAmpEqualizerGains =>
+      finampSettingsProvider.select(
+        (value) => value.requireValue.rustyAmpEqualizerGains,
+      );
+  ProviderListenable<double> get rustyAmpEqualizerPreamp =>
+      finampSettingsProvider.select(
+        (value) => value.requireValue.rustyAmpEqualizerPreamp,
+      );
+  ProviderListenable<double> get rustyAmpHeadroom => finampSettingsProvider
+      .select((value) => value.requireValue.rustyAmpHeadroom);
+  ProviderListenable<bool> get rustyAmpLimiter => finampSettingsProvider.select(
+    (value) => value.requireValue.rustyAmpLimiter,
+  );
+  ProviderListenable<String> get rustyAmpRateMatching => finampSettingsProvider
+      .select((value) => value.requireValue.rustyAmpRateMatching);
+  ProviderListenable<String> get rustyAmpOutputDevice => finampSettingsProvider
+      .select((value) => value.requireValue.rustyAmpOutputDevice);
+  ProviderListenable<int> get rustyAmpOutputPeriodMilliseconds =>
+      finampSettingsProvider.select(
+        (value) => value.requireValue.rustyAmpOutputPeriodMilliseconds,
+      );
+  ProviderListenable<bool> get rustyAmpEqualizerPerOutput =>
+      finampSettingsProvider.select(
+        (value) => value.requireValue.rustyAmpEqualizerPerOutput,
+      );
+  ProviderListenable<String?> rustyAmpEqualizerByOutput(String output) =>
+      finampSettingsProvider.select(
+        (value) => value.requireValue.rustyAmpEqualizerByOutput[output],
+      );
+  ProviderListenable<Iterable<String>> get rustyAmpEqualizerByOutputKeys =>
+      finampSettingsProvider.select(
+        (value) => _LengthEqualsIterable(
+          value.requireValue.rustyAmpEqualizerByOutput.keys,
+        ),
+      );
+  ProviderListenable<bool> get rustyAmpSoftPause => finampSettingsProvider
+      .select((value) => value.requireValue.rustyAmpSoftPause);
+  ProviderListenable<int> get rustyAmpSleepFadeSeconds => finampSettingsProvider
+      .select((value) => value.requireValue.rustyAmpSleepFadeSeconds);
+  ProviderListenable<bool> get rustyAmpSmartSpeed => finampSettingsProvider
+      .select((value) => value.requireValue.rustyAmpSmartSpeed);
+  ProviderListenable<bool> get rustyAmpVoiceBoost => finampSettingsProvider
+      .select((value) => value.requireValue.rustyAmpVoiceBoost);
+  ProviderListenable<bool> get rustyAmpEqualizerParametric =>
+      finampSettingsProvider.select(
+        (value) => value.requireValue.rustyAmpEqualizerParametric,
+      );
+  ProviderListenable<String> get rustyAmpEqualizerBands =>
+      finampSettingsProvider.select(
+        (value) => value.requireValue.rustyAmpEqualizerBands,
+      );
+  ProviderListenable<bool> get rustyAmpSparkle => finampSettingsProvider.select(
+    (value) => value.requireValue.rustyAmpSparkle,
+  );
+  ProviderListenable<List<int>> get rustyAmpSparkleAmounts =>
+      finampSettingsProvider.select(
+        (value) => value.requireValue.rustyAmpSparkleAmounts,
+      );
+  ProviderListenable<int> get rustyAmpCacheMegabytes => finampSettingsProvider
+      .select((value) => value.requireValue.rustyAmpCacheMegabytes);
   ProviderListenable<DownloadProfile> get downloadTranscodingProfile =>
       finampSettingsProvider.select(
         (value) => value.requireValue.downloadTranscodingProfile,

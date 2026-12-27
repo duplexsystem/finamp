@@ -92,11 +92,9 @@ packages:
   audio_service:
     dependency: "direct main"
     description:
-      path: audio_service
-      ref: cb680333867d7885602af41cbfe53ba12bf00f07
-      resolved-ref: cb680333867d7885602af41cbfe53ba12bf00f07
-      url: "https://github.com/finamp-app/audio_service.git"
-    source: git
+      path: "packages/audio_service"
+      relative: true
+    source: path
     version: "0.18.19"
   audio_service_mpris:
     dependency: "direct main"
@@ -541,7 +539,7 @@ packages:
     source: hosted
     version: "1.3.3"
   ffi:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: ffi
       sha256: "6d7fd89431262d8f3125e81b50d3847a091d846eafcd4fdb88dd06f36d705a45"
@@ -1055,7 +1053,7 @@ packages:
     source: git
     version: "2.1.0"
   just_audio_platform_interface:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: just_audio_platform_interface
       sha256: "2532c8d6702528824445921c5ff10548b518b13f808c2e34c2fd54793b999a6a"

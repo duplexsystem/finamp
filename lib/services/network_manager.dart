@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:finamp/services/rustyamp/rustyamp_just_audio.dart';
+import 'package:finamp/services/rustyamp/rustyamp_link.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/l10n/app_localizations.dart';
@@ -46,6 +48,8 @@ Future<void> startNetworkAutomation() async {
 
     _networkAutomationLogger.info('Setting active server to ${isLocal ? 'local' : 'public'}');
     user.update(newIsLocal: isLocal);
+    // All that is fetched from here on comes from there, what is on its way included.
+    RustyAmpJustAudio.refresh(tracks: false);
     _schedulePlayOnReconnect();
   }, fireImmediately: true);
 
@@ -61,6 +65,9 @@ Future<void> startNetworkAutomation() async {
       );
     }
   }, fireImmediately: true);
+
+  _tellEngine();
+  container.listen(finampSettingsProvider.isOffline, (_, _) => _tellRustyAmp());
 
   container.listen(networkConnectivityProvider, (previous, value) {
     final state = value.value;
@@ -179,9 +186,42 @@ bool? setLocalUrl(Ref ref) {
   return ref.watch(serverReachabilityProvider(ServerPingType.local)).value;
 }
 
+bool _toldOnline = true;
+
+/// What RustyAmp keeps its figures of a network under.
+String _networkId = "local";
+
+/// Tells the RustyAmp engine what the device is connected through.
+void _tellEngine() {
+  final online = !_latestConnectivity.contains(ConnectivityResult.none);
+  final mobile =
+      _latestConnectivity.isNotEmpty &&
+      !_latestConnectivity.contains(ConnectivityResult.wifi) &&
+      !_latestConnectivity.contains(ConnectivityResult.ethernet);
+  // Without a connection it is still about the last one.
+  if (online) _networkId = mobile ? "cellular" : "local";
+  RustyAmpJustAudio.setNetwork(id: _networkId, online: online, metered: _networkId == "cellular");
+}
+
+/// Tells RustyAmp, both what plays and the line to the server, that the connection is another one or gone. In offline
+/// mode the line is to leave the server alone.
+void _tellRustyAmp() {
+  _tellEngine();
+  RustyAmpLink.main?.networkChanged(
+    online: !_latestConnectivity.contains(ConnectivityResult.none) && !FinampSettingsHelper.finampSettings.isOffline,
+    metered: _networkId == "cellular",
+  );
+}
+
 Future<void> _onConnectivityChange(List<ConnectivityResult> connections) async {
   _networkAutomationLogger.info('Network change: ${connections.join(', ')}');
   _latestConnectivity = connections;
+
+  final online = !connections.contains(ConnectivityResult.none);
+  if (online != _toldOnline || online) {
+    _tellRustyAmp();
+    _toldOnline = online;
+  }
 
   // Drop stale pooled sockets straight away. The background worker handles
   // this as a normal task, so a reset can run while an older request unwinds.

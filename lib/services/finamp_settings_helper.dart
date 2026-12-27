@@ -198,6 +198,21 @@ class FinampSettingsHelper {
     );
     FinampSetters.setClearQueueOnStopEvent(DefaultSettings.clearQueueOnStopEvent);
     FinampSetters.setAutoplayRestoredQueue(DefaultSettings.autoplayRestoredQueue);
+    FinampSetters.setUseRustyAmp(DefaultSettings.useRustyAmp);
+    FinampSetters.setRustyAmpSweetFades(DefaultSettings.rustyAmpSweetFades);
+    FinampSetters.setRustyAmpMobileDataBudgetMegabytes(DefaultSettings.rustyAmpMobileDataBudgetMegabytes);
+    FinampSetters.setRustyAmpCacheMegabytes(DefaultSettings.rustyAmpCacheMegabytes);
+    FinampSetters.setRustyAmpHeadroom(DefaultSettings.rustyAmpHeadroom);
+    FinampSetters.setRustyAmpLimiter(DefaultSettings.rustyAmpLimiter);
+    FinampSetters.setRustyAmpRateMatching(DefaultSettings.rustyAmpRateMatching);
+    FinampSetters.setRustyAmpOutputDevice(DefaultSettings.rustyAmpOutputDevice);
+    FinampSetters.setRustyAmpOutputPeriodMilliseconds(DefaultSettings.rustyAmpOutputPeriodMilliseconds);
+    FinampSetters.setRustyAmpSoftPause(DefaultSettings.rustyAmpSoftPause);
+    FinampSetters.setRustyAmpSleepFadeSeconds(DefaultSettings.rustyAmpSleepFadeSeconds);
+    FinampSetters.setRustyAmpSmartSpeed(DefaultSettings.rustyAmpSmartSpeed);
+    FinampSetters.setRustyAmpVoiceBoost(DefaultSettings.rustyAmpVoiceBoost);
+    FinampSetters.setRustyAmpSparkle(DefaultSettings.rustyAmpSparkle);
+    FinampSetters.setRustyAmpSparkleAmounts(DefaultSettings.rustyAmpSparkleAmounts);
     FinampSetters.setDuckOnAudioInterruption(DefaultSettings.duckOnAudioInterruption);
     FinampSetters.setForceAudioOffloadingOnAndroid(DefaultSettings.forceAudioOffloadingOnAndroid);
   }

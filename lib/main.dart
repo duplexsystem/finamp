@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui';
 
+import 'package:finamp/services/server_line.dart';
+import 'package:finamp/services/app_visibility.dart';
 import 'package:app_links/app_links.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:background_downloader/background_downloader.dart';
@@ -112,6 +114,7 @@ import 'screens/splash_screen.dart';
 import 'screens/tabs_settings_screen.dart';
 import 'screens/transcoding_settings_screen.dart';
 import 'screens/view_selector.dart';
+import 'screens/equalizer_settings_screen.dart';
 import 'screens/volume_normalization_settings_screen.dart';
 import 'services/audio_service_helper.dart';
 import 'services/jellyfin_api_helper.dart';
@@ -244,6 +247,7 @@ Future<void> _setupEdgeToEdgeOverlayStyle() async {
 }
 
 Future<void> _setupJellyfinApiData() async {
+  await ServerLine.start();
   GetIt.instance.registerSingleton(JellyfinApiHelper());
 }
 
@@ -338,6 +342,7 @@ Future<void> setupHive() async {
   await Future.wait([
     Hive.openBox<FinampSettings>("FinampSettings", path: dir.path),
     Hive.openBox<FinampStorableQueueInfo>("Queues", path: dir.path),
+    Hive.openBox<String>("QueuePlace", path: dir.path),
     Hive.openBox<OfflineListen>("OfflineListens", path: dir.path),
     Hive.openBox<RawThemeResult>("CachedThemes", path: dir.path),
   ]);
@@ -385,13 +390,35 @@ Future<void> _setupProviders({bool integrationTesting = false}) async {
   await startNetworkAutomation();
   GetIt.instance<JellyfinApiHelper>().setUpSettingsListener();
 
-  unawaited(
-    Stream<void>.periodic(Duration(seconds: 1)).forEach((_) {
-      if (!SchedulerBinding.instance.framesEnabled) {
-        (providerScopeKey.currentContext as InheritedElement?)?.build();
-      }
-    }),
-  );
+  _refreshProvidersOutOfSight(container);
+}
+
+/// Riverpod refreshes providers when Flutter draws, which it does not do while the app is out of sight. What is due
+/// then is done as it comes up.
+void _refreshProvidersOutOfSight(ProviderContainer container) {
+  void refresh(void Function()? task) {
+    if (SchedulerBinding.instance.framesEnabled) return;
+    final scope = providerScopeKey.currentContext as InheritedElement?;
+    if (scope != null) {
+      // Riverpod left the task with the scope, whose build does it.
+      scope.build();
+    } else {
+      task?.call();
+    }
+  }
+
+  // Riverpod has no public way to hear of this.
+  // ignore: invalid_use_of_internal_member
+  container.scheduler.flutterVsyncs.add((task) {
+    if (providerScopeKey.currentContext == null) {
+      // Nothing is on screen yet that would do it.
+      Future(task);
+    } else if (!SchedulerBinding.instance.framesEnabled) {
+      Future(() => refresh(task));
+    }
+  });
+  // What was waiting for a frame that now does not come.
+  AppVisibility.instance.addListener(() => Future(() => refresh(null)));
 }
 
 Future<void> _setupOSIntegration(List<String> commandLineArgs) async {
@@ -473,6 +500,14 @@ Future<void> _setupPlaybackServices() async {
   await MusicPlayerBackgroundTask.configureAudioSession();
 
   GetIt.instance.registerSingleton<AndroidAutoHelper>(AndroidAutoHelper());
+
+  if (Platform.isAndroid) {
+    // RustyAmp's audio keeps the device awake as far as the system finds that necessary, and no further: with audio
+    // offloading, the processor sleeps while the hardware plays.
+    await const MethodChannel(
+      "com.unicornsonlsd.finamp/wake_lock",
+    ).invokeMethod<void>("setHoldsWakeLock", !ServerLine.playsWithRustyAmp);
+  }
 
   final audioHandler = await AudioService.init(
     builder: () => MusicPlayerBackgroundTask(),
@@ -1059,6 +1094,8 @@ class FinampApp extends ConsumerWidget {
         PlaybackReportingSettingsScreen.routeName: (context) => const PlaybackReportingSettingsScreen(),
         AudioServiceSettingsScreen.routeName: (context) => const AudioServiceSettingsScreen(),
         VolumeNormalizationSettingsScreen.routeName: (context) => const VolumeNormalizationSettingsScreen(),
+        EqualizerSettingsScreen.routeName: (context) => const EqualizerSettingsScreen(),
+        EqualizerPresetsScreen.routeName: (context) => const EqualizerPresetsScreen(),
         InteractionSettingsScreen.routeName: (context) => const InteractionSettingsScreen(),
         TabsSettingsScreen.routeName: (context) => const TabsSettingsScreen(),
         ContentViewTypeSettingsScreen.routeName: (context) => const ContentViewTypeSettingsScreen(),
